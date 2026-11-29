@@ -9,5 +9,6 @@
 USER ALL=(root) NOPASSWD: /usr/local/bin/powerprofile --auto, \
 	/usr/local/bin/powerprofile --profile battery, \
 	/usr/local/bin/powerprofile --profile balanced, \
+	/usr/local/bin/powerprofile --profile docked,\
 	/usr/local/bin/powerprofile --profile gaming, \
 	/usr/local/bin/powerprofile --profile saver
