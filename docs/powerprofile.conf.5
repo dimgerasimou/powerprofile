@@ -163,6 +163,25 @@ Start or stop
 for Dynamic Boost. It only does something where the firmware allows Dynamic
 Boost; otherwise the service starts and logs that the firmware disabled it.
 .TP
+.BR gpu_clock ", " mem_clock
+Lock the NVIDIA GPU's core or memory clock to a range, through NVML from the
+NVIDIA driver:
+.IR MIN\-MAX
+in MHz, where
+.I MAX
+may be
+.B max
+for the highest the GPU supports, or a single clock to fix it.
+.B auto
+removes the lock and lets the driver choose. A floor under the memory clock
+removes the stall when the GPU switches up from idle, at the cost of idle
+power;
+.B nvidia\-smi \-q \-d SUPPORTED_CLOCKS
+lists the clocks. Memory locks need an Ampere or newer GPU. A suspended GPU
+is left alone rather than woken, and the driver keeps a lock only while the
+GPU stays initialized; see
+.BR powerprofile (1).
+.TP
 .B wifi_powersave
 .RB ( on / off )
 Wi\-Fi power saving, on every wireless interface, applied with

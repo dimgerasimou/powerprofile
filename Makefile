@@ -18,6 +18,9 @@ ifeq ($(X_LIBS),)
 X_LIBS := -lX11 -lXrandr
 endif
 
+# NVML is loaded at run time, so the NVIDIA driver is not a build dependency.
+CLI_LIBS := -ldl
+
 DEBUG_CFLAGS  := -g3 -O0 -fsanitize=address,undefined -fno-omit-frame-pointer
 DEBUG_LDFLAGS := -fsanitize=address,leak,undefined
 
@@ -45,7 +48,7 @@ DOCDIR   := docs
 BIN    := powerprofile
 HELPER := powerprofile-x
 
-CLI_SRCS    := powerprofile.c ec.c ini.c utils.c
+CLI_SRCS    := powerprofile.c ec.c gpu.c ini.c utils.c
 HELPER_SRCS := powerprofile-x.c ini.c utils.c
 
 CLI_OBJS    := $(CLI_SRCS:%.c=$(OBJDIR)/%.o)
@@ -81,7 +84,7 @@ debug: clean all
 
 $(TARGET): $(CLI_OBJS) | $(BINDIR)
 	@$(PRINTF) "$(COLOR_GREEN)Linking:$(COLOR_RESET) %s\n" "$@"
-	@$(CC) $(LDFLAGS) -o $@ $(CLI_OBJS)
+	@$(CC) $(LDFLAGS) -o $@ $(CLI_OBJS) $(CLI_LIBS)
 
 $(TARGET_HELPER): $(HELPER_OBJS) | $(BINDIR)
 	@$(PRINTF) "$(COLOR_GREEN)Linking:$(COLOR_RESET) %s\n" "$@"

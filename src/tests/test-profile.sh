@@ -1,9 +1,10 @@
 #!/bin/sh
 # See LICENSE file for copyright and license details.
 #
-# Builds powerprofile against a synthetic sysfs tree, a fake msi-ec, and fake
-# iw, nmcli and systemctl, then walks it through the transitions that matter:
-# battery and AC, manual overrides, EC writes, Wi-Fi, and config errors.
+# Builds powerprofile against a synthetic sysfs tree, a fake msi-ec, a fake
+# NVML, and fake iw, nmcli and systemctl, then walks it through the
+# transitions that matter: battery and AC, manual overrides, EC writes, Wi-Fi,
+# GPU clock locks, and config errors.
 # Nothing here touches the real machine. See the `test` target in the
 # Makefile; CC and CFLAGS come from there.
 #
@@ -42,7 +43,8 @@ mkdir -p "$root/bin" "$root/run" \
 	"$S/devices/platform/msi-ec/leds/msiacpi::kbd_backlight" \
 	"$S/class/net/lo" "$S/class/net/eth0" \
 	"$S/class/net/wlan0/wireless" "$S/class/net/wlan1/wireless" \
-	"$S/devices/system/cpu/cpu0/power" "$S/devices/system/cpu/cpu1/power"
+	"$S/devices/system/cpu/cpu0/power" "$S/devices/system/cpu/cpu1/power" \
+	"$S/bus/pci/devices/0000:00:02.0" "$S/bus/pci/devices/0000:01:00.0/power"
 
 for c in 0 1; do
 	echo balance_performance > "$S/devices/system/cpu/cpu$c/cpufreq/energy_performance_preference"
@@ -66,6 +68,14 @@ echo Mains > "$S/class/power_supply/ACAD/type"
 echo Battery > "$S/class/power_supply/BAT1/type"
 echo 100 > "$S/class/power_supply/BAT1/charge_control_end_threshold"
 echo 0 > "$S/class/power_supply/BAT1/charge_control_start_threshold"
+
+# an Intel iGPU and an NVIDIA dGPU, awake
+echo 0x8086 > "$S/bus/pci/devices/0000:00:02.0/vendor"
+echo 0x030000 > "$S/bus/pci/devices/0000:00:02.0/class"
+nv=$S/bus/pci/devices/0000:01:00.0
+echo 0x10de > "$nv/vendor"
+echo 0x030000 > "$nv/class"
+echo active > "$nv/power/runtime_status"
 
 ec=$S/devices/platform/msi-ec
 echo comfort > "$ec/shift_mode"
@@ -95,6 +105,47 @@ cat > "$root/bin/systemctl" <<'SC'
 echo "$*" >> "$LOGDIR/systemctl.log"
 SC
 chmod +x "$root/bin/nmcli" "$root/bin/iw" "$root/bin/systemctl"
+
+# fake NVML: logs every call, tops out at 2100 MHz core and 7001 MHz memory,
+# and with NVML_NOMEM set refuses memory locks like a pre-Ampere GPU
+cat > "$root/nvml.c" <<'NVML'
+#include <stdio.h>
+#include <stdlib.h>
+
+static void
+logf_(const char *fmt, unsigned a, unsigned b)
+{
+	char path[512];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/nvml.log", getenv("LOGDIR"));
+	if ((f = fopen(path, "a"))) {
+		fprintf(f, fmt, a, b);
+		fputc('\n', f);
+		fclose(f);
+	}
+}
+
+int nvmlInit_v2(void) { logf_("init", 0, 0); return 0; }
+int nvmlShutdown(void) { logf_("shutdown", 0, 0); return 0; }
+int nvmlDeviceGetHandleByPciBusId_v2(const char *bus, void **dev) { (void)bus; *dev = dev; return 0; }
+int nvmlDeviceGetMaxClockInfo(void *d, int t, unsigned *mhz) { (void)d; *mhz = t == 2 ? 7001 : 2100; return 0; }
+int nvmlDeviceGetClockInfo(void *d, int t, unsigned *mhz) { (void)d; *mhz = t == 2 ? 7001 : 810; return 0; }
+int nvmlDeviceSetGpuLockedClocks(void *d, unsigned lo, unsigned hi) { (void)d; logf_("lock core %u %u", lo, hi); return 0; }
+int nvmlDeviceResetGpuLockedClocks(void *d) { (void)d; logf_("unlock core", 0, 0); return 0; }
+int nvmlDeviceSetMemoryLockedClocks(void *d, unsigned lo, unsigned hi)
+{
+	(void)d;
+	if (getenv("NVML_NOMEM"))
+		return 3;
+	logf_("lock mem %u %u", lo, hi);
+	return 0;
+}
+int nvmlDeviceResetMemoryLockedClocks(void *d) { (void)d; logf_("unlock mem", 0, 0); return 0; }
+const char *nvmlErrorString(int r) { return r ? "Not Supported" : "Success"; }
+NVML
+${CC:-cc} -shared -fPIC -o "$root/libnvidia-ml.so.1" "$root/nvml.c" \
+	|| { ok "FAIL  " "build fake NVML"; exit 1; }
 export LOGDIR=$root PATH="$root/bin:$PATH"
 
 cat > "$root/powerprofile.conf" <<CONF
@@ -107,6 +158,8 @@ aspm = default
 turbo = on
 max_perf = 100
 nvidia_powerd = off
+gpu_clock = auto
+mem_clock = auto
 wifi_powersave = off
 shift_mode = comfort
 fan_mode = auto
@@ -139,6 +192,8 @@ epp = performance
 governor = performance
 epb = performance
 nvidia_powerd = on
+gpu_clock = 800-max
+mem_clock = 6001-max
 shift_mode = turbo
 fan_mode = advanced
 cooler_boost = on
@@ -161,8 +216,9 @@ conf=$root/powerprofile.conf
 
 $CC ${CFLAGS:--O0} -DVERSION='"test"' -DSYSFS="\"$S\"" -DRUNDIR="\"$root/run\"" \
 	-DREQUIRE_ROOT=0 -DEC_PLATFORM_DIR="\"$ec\"" \
-	-DEC_SUPPLY_DIR="\"$S/class/power_supply\"" -I"$src" \
-	-o "$root/powerprofile" "$src/powerprofile.c" "$src/ec.c" "$src/ini.c" "$src/utils.c" \
+	-DEC_SUPPLY_DIR="\"$S/class/power_supply\"" -DNVML_LIB="\"$root/libnvidia-ml.so.1\"" \
+	-I"$src" -o "$root/powerprofile" "$src/powerprofile.c" "$src/ec.c" "$src/gpu.c" \
+	"$src/ini.c" "$src/utils.c" -ldl \
 	|| { ok "FAIL  " "build"; exit 1; }
 
 pp() {
@@ -336,6 +392,94 @@ esac
 expect "--dry-run runs neither iw nor the modifying nmcli command" \
 	"-t -f DEVICE,CON-UUID device|0" "$(val "$root/nmcli.log")|$(wc -c < "$root/iw.log" | tr -d ' ')"
 
+# --- NVIDIA clock locks, through NVML ---
+plug; : > "$root/nvml.log"
+pp --profile gaming >/dev/null 2>&1
+expect "gaming locks both clocks, max read from the GPU" \
+"init
+lock core 800 2100
+lock mem 6001 7001
+shutdown" "$(val "$root/nvml.log")"
+
+: > "$root/nvml.log"
+pp --profile ac >/dev/null 2>&1
+expect "a profile that inherits auto from [default] unlocks them" \
+"init
+unlock core
+unlock mem
+shutdown" "$(val "$root/nvml.log")"
+
+echo suspended > "$nv/power/runtime_status"; : > "$root/nvml.log"
+out=$(pp --profile gaming 2>&1)
+expect "a suspended GPU is not woken: NVML is never opened" "" "$(val "$root/nvml.log" | grep -v '^-$')"
+expect "...and that is not a warning" "" "$out"
+out=$(pp --status 2>&1)
+case $out in
+*"nvidia: 0000:01:00.0 suspended"*) ok "ok    " "--status says the GPU is suspended" ;;
+*) ok "FAIL  " "--status suspended: $out"; failures=$((failures + 1)) ;;
+esac
+expect "...without opening it" "" "$(val "$root/nvml.log" | grep -v '^-$')"
+echo active > "$nv/power/runtime_status"
+
+out=$(pp --status 2>&1)
+case $out in
+*"nvidia: 0000:01:00.0  core: 810 MHz  mem: 7001 MHz"*) ok "ok    " "--status shows the live clocks" ;;
+*) ok "FAIL  " "--status clocks: $out"; failures=$((failures + 1)) ;;
+esac
+
+: > "$root/nvml.log"
+out=$(NVML_NOMEM=1 pp --profile gaming 2>&1)
+case $out in
+*"this GPU or driver cannot lock the memory clock"*) ok "ok    " "a memory lock the GPU refuses is reported" ;;
+*) ok "FAIL  " "memory lock refusal: $out"; failures=$((failures + 1)) ;;
+esac
+expect "...and the core is still locked" "1" "$(grep -c 'lock core 800 2100' "$root/nvml.log")"
+
+: > "$root/nvml.log"
+out=$(pp --dry-run --profile gaming 2>&1)
+case $out in
+*"would lock gpu_clock to 800-max MHz"*"would lock mem_clock to 6001-max MHz"*)
+	ok "ok    " "--dry-run says which clocks it would lock" ;;
+*) ok "FAIL  " "--dry-run gpu output: $out"; failures=$((failures + 1)) ;;
+esac
+expect "--dry-run does not open NVML" "" "$(val "$root/nvml.log" | grep -v '^-$')"
+
+printf '[bat]\nepp = power\n[ac]\ngpu_clock = 3000-max\n' > "$root/gpu.conf"
+out=$("$root/powerprofile" --config "$root/gpu.conf" --profile ac 2>&1)
+case $out in
+*"gpu_clock: 3000 MHz is above the highest this GPU supports, 2100 MHz"*)
+	ok "ok    " "a floor above the GPU's highest clock is refused" ;;
+*) ok "FAIL  " "floor above max: $out"; failures=$((failures + 1)) ;;
+esac
+
+printf '[bat]\nepp = power\n[ac]\ngpu_clock = 900\nmem_clock = 810-1000\n' > "$root/gpu.conf"
+: > "$root/nvml.log"
+"$root/powerprofile" --config "$root/gpu.conf" --profile ac >/dev/null 2>&1
+expect "a single clock fixes it, a range is taken as given" \
+"lock core 900 900
+lock mem 810 1000" "$(grep '^lock' "$root/nvml.log")"
+
+mv "$root/libnvidia-ml.so.1" "$root/libnvidia-ml.so.1.off"
+out=$(pp --profile gaming 2>&1)
+case $out in
+*"cannot load NVML"*) ok "ok    " "a lock without NVML is reported" ;;
+*) ok "FAIL  " "missing NVML: $out"; failures=$((failures + 1)) ;;
+esac
+out=$(pp --profile ac 2>&1)
+expect "unlocking without NVML is not an error: there is nothing to undo" "" "$out"
+mv "$root/libnvidia-ml.so.1.off" "$root/libnvidia-ml.so.1"
+
+echo 0x8086 > "$nv/vendor"
+out=$(pp --profile gaming 2>&1)
+case $out in
+*"no NVIDIA GPU found"*) ok "ok    " "a lock with no NVIDIA GPU is reported" ;;
+*) ok "FAIL  " "no NVIDIA GPU: $out"; failures=$((failures + 1)) ;;
+esac
+out=$(pp --profile ac 2>&1)
+expect "unlocking with no NVIDIA GPU is silent" "" "$out"
+echo 0x10de > "$nv/vendor"
+battery
+
 # --- listing ---
 expect "--list prints the profile names" "bat ac gaming saver" "$(pp --list | tr '\n' ' ' | sed 's/ $//')"
 pp --status >/dev/null 2>&1
@@ -415,6 +559,18 @@ bad "refresh not a number" "[x]
 refresh = fast"
 bad "bad epb word" "[x]
 epb = turbo"
+bad "gpu_clock not a clock" "[x]
+gpu_clock = fast"
+bad "gpu_clock range upside down" "[x]
+gpu_clock = 900-800"
+bad "gpu_clock of zero" "[x]
+gpu_clock = 0-max"
+bad "gpu_clock negative" "[x]
+gpu_clock = -5"
+bad "mem_clock with no maximum" "[x]
+mem_clock = 6001-"
+bad "mem_clock max as the minimum" "[x]
+mem_clock = max-max"
 bad "duplicate section" "[bat]"
 bad "only in [default]" "[default]
 only = ac"

@@ -23,8 +23,8 @@ A profile can set the CPU energy performance preference, turbo and
 performance cap, the RAPL power limits, PCIe ASPM, Wi\-Fi power saving, the
 embedded controller settings of an MSI laptop (through the
 .BR msi\-ec
-kernel driver), nvidia\-powerd, and the screen brightness, and can run an
-extra command.
+kernel driver), nvidia\-powerd, the NVIDIA GPU's clock locks, and the
+screen brightness, and can run an extra command.
 See
 .BR powerprofile.conf (5).
 
@@ -65,7 +65,11 @@ override if any, the cpufreq driver and governor, and the live CPU and RAPL valu
 .B epp: n/a
 means this machine has no energy performance preference, which needs HWP
 (Intel Speed Shift); the governor and the energy performance bias are the
-controls then. Needs no privileges. This is the
+controls then. With an NVIDIA GPU, a last line shows its current core and
+memory clocks, or
+.B suspended
+when runtime power management has it off; it is not woken to ask. Needs no
+privileges. This is the
 default.
 .TP
 .B \-\-list
@@ -134,6 +138,23 @@ also put on the interface's NetworkManager connection, in memory only, so that
 a later reconnect keeps it. Without NetworkManager only the running device
 changes. A connection made after the profile was applied uses NetworkManager's
 own default until the profile is applied again.
+
+.PP
+NVIDIA clock locks go through NVML, loaded from the NVIDIA driver when a
+profile has
+.B gpu_clock
+or
+.BR mem_clock .
+A GPU that runtime power management has suspended is left alone, since
+opening it would wake it. The driver keeps a lock only while the GPU stays
+initialized: one applied at boot, before anything uses the GPU, can be gone
+by the time the desktop starts, and a GPU that suspends and wakes again
+comes back unlocked. Running
+.B powerprofile \-\-auto
+from the session's autostart applies the locks once the GPU is in use.
+A lock the GPU refuses is reported and skipped; going back to
+.B auto
+never is, since there is then nothing to undo.
 
 .PP
 Embedded controller values are checked against what the firmware accepts

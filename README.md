@@ -6,14 +6,16 @@ performance preference, turbo and performance cap, RAPL power limits, PCIe
 ASPM, Wi-Fi power saving, the embedded controller through the
 [msi-ec](https://github.com/BeardOverflow/msi-ec) driver (performance
 profile, fan mode, cooler boost, super battery, charge thresholds, keyboard
-backlight), nvidia-powerd, screen brightness and display refresh rate.
+backlight), nvidia-powerd, NVIDIA GPU clock locks, screen brightness and
+display refresh rate.
 
 Written for an MSI GL66 (i7-11800H, RTX 3060). No daemon, no D-Bus.
 
 ## How it splits
 
 - **`powerprofile`** runs as root and applies a profile: sysfs writes, the
-  EC, NetworkManager, `nvidia-powerd`, brightness. It never talks to X.
+  EC, NetworkManager, `nvidia-powerd`, NVIDIA clocks through NVML,
+  brightness. It never talks to X.
 - **`powerprofile-x`** runs as you, inside your X session, and sets the
   refresh rate of the internal panel from the profile `powerprofile`
   recorded in `/run/powerprofile-last`.
@@ -49,6 +51,8 @@ sudo udevadm control --reload
 - the `msi-ec` kernel module, loaded, for the EC keys (`lsmod | grep msi_ec`)
 - `iw`, for `wifi_powersave` (NetworkManager is optional: with it a reconnect
   keeps the setting)
+- the NVIDIA driver, for `gpu_clock` and `mem_clock`: its `libnvidia-ml.so.1`
+  is loaded at run time, so it is not needed to build or to run without them
 
 ## Setup
 
@@ -110,6 +114,7 @@ its section and key.
 | `max_perf` | 1-100, % of max, 100 = no cap |
 | `pl1`, `pl2` | RAPL sustained / burst limit, watts |
 | `nvidia_powerd` | `on` / `off`, Dynamic Boost; needs firmware support, see Notes |
+| `gpu_clock`, `mem_clock` | NVIDIA core / memory clock lock: `MIN-MAX` MHz (`MAX` may be `max`), one clock to fix it, or `auto`; see Notes |
 | `wifi_powersave` | `on` / `off`, every wireless interface |
 | `brightness` | 1-100, % of max |
 | `refresh` | Hz or `max`, applied by `powerprofile-x` |
@@ -141,6 +146,11 @@ each profile listing only its differences.
   profile is edited and nothing reconnects.
 - EC values the firmware does not accept, and attributes it does not have,
   are reported and skipped; the rest of the profile is still applied.
+- NVIDIA clock locks go through NVML, loaded only when a profile has
+  `gpu_clock` or `mem_clock`. A GPU suspended by runtime PM is left alone
+  rather than woken. A lock the GPU refuses is reported; going back to `auto`
+  never is, since there is nothing to undo. `--status` shows the live clocks
+  without waking the GPU.
 - `powerprofile-x` acts on the profile name, at startup and when it changes,
   never on a rewrite of the same profile, so a manual `xrandr` change stays.
   `max` is the highest rate at the current resolution, a number picks the
@@ -153,9 +163,9 @@ make test
 ```
 
 Runs the attribute-table tests, then builds `powerprofile` against a
-synthetic sysfs tree with a fake msi-ec, `iw`, `nmcli` and `systemctl`, and walks
-it through battery, AC, overrides, EC writes, Wi-Fi, dry runs and config
-errors under ASan/UBSan. Nothing touches the real machine. `make debug`
+synthetic sysfs tree with a fake msi-ec, NVML, `iw`, `nmcli` and `systemctl`,
+and walks it through battery, AC, overrides, EC writes, Wi-Fi, GPU clock
+locks, dry runs and config errors under ASan/UBSan. Nothing touches the real machine. `make debug`
 builds with the sanitizers and `-fanalyzer`.
 
 ## Notes
@@ -175,6 +185,17 @@ builds with the sanitizers and `-fanalyzer`.
 - `nvidia_powerd` only does something where the firmware allows Dynamic
   Boost. Otherwise the service starts and logs that the firmware disabled
   it (`journalctl -u nvidia-powerd`); leave the key out then.
+- `mem_clock` exists because the NVIDIA driver drops the memory clock at
+  idle (P5/P8) and stalls while switching it back up, which shows as a hitch
+  on the first scroll after the screen sat still. A floor such as
+  `6001-max` removes it, at a few watts of idle power; a floor on the core
+  (`gpu_clock = 800-max`) helps the first frames too. Memory locks need an
+  Ampere or newer GPU.
+- The driver keeps a clock lock only while the GPU stays initialized. The
+  systemd unit runs at boot, often before anything uses the dGPU, so the
+  lock can be gone by the time the desktop is up; run `powerprofile --auto`
+  from your compositor's autostart (the sudoers file allows it) to apply it
+  then. A GPU that suspends and wakes again also comes back unlocked.
 - dGPU runtime PM (`NVreg_DynamicPowerManagement`), PCI runtime PM and audio
   power saving are static kernel/udev settings, not profile switching.
 - Firmware may lock the RAPL limits; those writes then fail with a warning

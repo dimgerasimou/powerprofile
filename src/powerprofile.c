@@ -5,7 +5,8 @@
  * Power profile switcher for MSI laptops. One config file, any number of
  * profiles; a profile sets CPU EPP, turbo and RAPL limits, PCIe ASPM,
  * Wi-Fi power saving, the embedded controller (through the msi-ec driver),
- * nvidia-powerd, and the screen brightness.
+ * nvidia-powerd, the NVIDIA GPU's clock locks (through NVML), and the screen
+ * brightness.
  *
  * Runs as root and never talks to X: the refresh rate is applied by
  * powerprofile-x, which follows the profile name recorded in LAST_PATH.
@@ -15,6 +16,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <getopt.h>
@@ -29,6 +31,7 @@
 #include <unistd.h>
 
 #include "ec.h"
+#include "gpu.h"
 #include "ini.h"
 #include "utils.h"
 
@@ -115,6 +118,8 @@ typedef struct {
 	char pl1[16];            /* watts, empty = firmware default */
 	char pl2[16];
 	char nvidia_powerd[8];
+	char gpu_clock[24];      /* "auto", "MHZ" or "MIN-MAX", MAX may be "max" */
+	char mem_clock[24];
 	char wifi_powersave[8];
 	char brightness[8];      /* % of max */
 	char refresh[16];        /* read by powerprofile-x, ignored here */
@@ -129,6 +134,7 @@ typedef enum {
 	F_INT,
 	F_NUM,
 	F_ENUM,
+	F_CLOCK,
 } Kind;
 
 typedef struct {
@@ -160,6 +166,8 @@ static const Field fields[] = {
 	FIELD("pl1",            pl1,            F_NUM,   0,   0, NULL),
 	FIELD("pl2",            pl2,            F_NUM,   0,   0, NULL),
 	FIELD("nvidia_powerd",  nvidia_powerd,  F_ONOFF, 0,   0, NULL),
+	FIELD("gpu_clock",      gpu_clock,      F_CLOCK, 0,   0, NULL),
+	FIELD("mem_clock",      mem_clock,      F_CLOCK, 0,   0, NULL),
 	FIELD("wifi_powersave", wifi_powersave, F_ONOFF, 0,   0, NULL),
 	FIELD("brightness",     brightness,     F_INT,   1, 100, NULL),
 	FIELD("refresh",        refresh,        F_NUM,   0,   0, refresh_keywords),
@@ -180,6 +188,7 @@ static int dry;
 
 static int         in_list(const char *const *list, const char *word);
 static void        join_list(const char *const *list, char *buf, size_t bufsz);
+static int         clock_range(const char *val, unsigned *lo, unsigned *hi);
 static int         field_check(const Field *f, const char *val, char *err, size_t errsz);
 static void        setstr(char *dst, size_t len, const char *key, const char *val);
 static const Profile *find(const char *name);
@@ -203,6 +212,7 @@ static size_t      wr_glob(const char *pattern, const char *val);
 static void        apply_cpu(const Profile *p);
 static void        apply_rapl(const Profile *p);
 static void        apply_ec(const Profile *p);
+static void        apply_gpu(const Profile *p);
 static void        nm_uuid(const char *list, const char *ifname, char *uuid, size_t uuidsz);
 static void        apply_wifi(int on);
 static void        apply(const Profile *p, int first);
@@ -240,6 +250,44 @@ join_list(const char *const *list, char *buf, size_t bufsz)
 	}
 }
 
+/* Parses a clock lock, "MHZ" or "MIN-MAX", into lo and hi; hi is 0 for a
+ * MAX of "max", which only the GPU can tell. Returns -1 if malformed.
+ */
+static int
+clock_range(const char *val, unsigned *lo, unsigned *hi)
+{
+	unsigned long a, b;
+	char *end;
+
+	if (!isdigit((unsigned char)val[0]))
+		return -1;
+
+	errno = 0;
+	a = strtoul(val, &end, 10);
+	if (errno != 0 || a == 0 || a > 100000)
+		return -1;
+
+	if (*end == '\0') {
+		b = a;
+	} else if (*end != '-') {
+		return -1;
+	} else if (strcmp(end + 1, "max") == 0) {
+		b = 0;
+	} else {
+		const char *h = end + 1;
+
+		if (!isdigit((unsigned char)h[0]))
+			return -1;
+		b = strtoul(h, &end, 10);
+		if (errno != 0 || *end != '\0' || b < a || b > 100000)
+			return -1;
+	}
+
+	*lo = (unsigned)a;
+	*hi = (unsigned)b;
+	return 0;
+}
+
 /* Checks a config value against what its key accepts. Returns 0 if fine,
  * -1 with an explanation in err.
  */
@@ -249,6 +297,7 @@ field_check(const Field *f, const char *val, char *err, size_t errsz)
 	char *end;
 	long l;
 	double d;
+	unsigned lo, hi;
 
 	switch (f->kind) {
 	case F_ONOFF:
@@ -285,6 +334,14 @@ field_check(const Field *f, const char *val, char *err, size_t errsz)
 
 			join_list(f->values, words, sizeof(words));
 			snprintf(err, errsz, "takes one of %s, not \"%s\"", words, val);
+			return -1;
+		}
+		break;
+
+	case F_CLOCK:
+		if (strcmp(val, "auto") != 0 && clock_range(val, &lo, &hi) < 0) {
+			snprintf(err, errsz, "takes auto, a clock in MHz, or MIN-MAX with MAX "
+			         "a clock or max, not \"%s\"", val);
 			return -1;
 		}
 		break;
@@ -824,6 +881,94 @@ apply_ec(const Profile *p)
 	}
 }
 
+/* NVIDIA clock locks through NVML. A suspended GPU is left alone: opening it
+ * would wake it, and the driver drops its locks when it powers down anyway.
+ * A lock is reported when it cannot be applied; going back to auto is not,
+ * since there is then nothing to undo.
+ */
+static void
+apply_gpu(const Profile *p)
+{
+	static const struct { const char *key; GpuClock c; } k[] = {
+		{ "gpu_clock", GPU_CORE },
+		{ "mem_clock", GPU_MEM },
+	};
+	const char *val[] = { p->gpu_clock, p->mem_clock };
+	char slot[32], err[160];
+	int locks = 0, opened = 0;
+
+	if (!val[0][0] && !val[1][0])
+		return;
+
+	for (size_t i = 0; i < 2; i++)
+		if (val[i][0] && strcmp(val[i], "auto") != 0)
+			locks = 1;
+
+	if (gpu_find(slot, sizeof(slot)) < 0) {
+		if (locks)
+			warn("gpu_clock, mem_clock: no NVIDIA GPU found");
+		return;
+	}
+
+	if (!gpu_awake(slot)) {
+		vinfo("NVIDIA GPU %s is suspended, leaving its clocks alone", slot);
+		return;
+	}
+
+	for (size_t i = 0; i < 2; i++) {
+		unsigned lo, hi;
+
+		if (!val[i][0])
+			continue;
+
+		if (dry) {
+			if (strcmp(val[i], "auto") == 0)
+				printf("would unlock %s\n", k[i].key);
+			else
+				printf("would lock %s to %s MHz\n", k[i].key, val[i]);
+			continue;
+		}
+
+		if (!opened) {
+			if (gpu_open(slot, err, sizeof(err)) < 0) {
+				if (locks)
+					warn("%s", err);
+				else
+					vinfo("%s", err);
+				return;
+			}
+			opened = 1;
+		}
+
+		if (strcmp(val[i], "auto") == 0) {
+			if (gpu_unlock(k[i].c, err, sizeof(err)) == 0)
+				vinfo("unlocked %s", k[i].key);
+			else
+				vinfo("%s", err);
+			continue;
+		}
+
+		clock_range(val[i], &lo, &hi);
+		if (hi == 0 && gpu_max(k[i].c, &hi, err, sizeof(err)) < 0) {
+			warn("%s", err);
+			continue;
+		}
+		if (lo > hi) {
+			warn("%s: %u MHz is above the highest this GPU supports, %u MHz",
+			     k[i].key, lo, hi);
+			continue;
+		}
+
+		if (gpu_lock(k[i].c, lo, hi, err, sizeof(err)) < 0)
+			warn("%s", err);
+		else
+			vinfo("locked %s to %u-%u MHz", k[i].key, lo, hi);
+	}
+
+	if (opened)
+		gpu_close();
+}
+
 /* Copies into uuid the NetworkManager connection uuid of `ifname` from the
  * "DEVICE:CON-UUID" lines of `list`; empty if it has none.
  */
@@ -930,6 +1075,8 @@ apply(const Profile *p, int first)
 		          ? "systemctl start --no-block nvidia-powerd"
 		          : "systemctl stop --no-block nvidia-powerd");
 
+	apply_gpu(p);
+
 	if (p->wifi_powersave[0])
 		apply_wifi(strcmp(p->wifi_powersave, "on") == 0);
 
@@ -946,7 +1093,8 @@ static int
 action_status(void)
 {
 	char ov[32], last[32], drv[64], mode[32], gov[32], epp[64], epb[32];
-	char nt[16], mp[16], p1[32], p2[32];
+	char nt[16], mp[16], p1[32], p2[32], slot[32], err[160];
+	unsigned core, mem;
 
 	if (readfile(CPU0_DRIVER, drv, sizeof(drv)) < 0)
 		snprintf(drv, sizeof(drv), "unknown");
@@ -973,6 +1121,21 @@ action_status(void)
 	       "epp: %s  epb: %s  no_turbo: %s  max_perf: %s%%  PL1: %s  PL2: %s\n",
 	       ac_online() ? "yes" : "no", last, ov, drv, mode, gov, epp, epb, nt, mp,
 	       p1, p2);
+
+	/* only a GPU that is already awake is asked, so this never wakes it */
+	if (gpu_find(slot, sizeof(slot)) == 0) {
+		if (!gpu_awake(slot)) {
+			printf("nvidia: %s suspended\n", slot);
+		} else if (gpu_open(slot, err, sizeof(err)) == 0) {
+			if (gpu_clock(GPU_CORE, &core) == 0 && gpu_clock(GPU_MEM, &mem) == 0)
+				printf("nvidia: %s  core: %u MHz  mem: %u MHz\n", slot, core, mem);
+			else
+				printf("nvidia: %s  clocks: n/a\n", slot);
+			gpu_close();
+		} else {
+			printf("nvidia: %s  clocks: n/a (%s)\n", slot, err);
+		}
+	}
 
 	return 0;
 }
