@@ -25,6 +25,9 @@ int gpu_find(char *slot, size_t slotsz);
  */
 int gpu_awake(const char *slot);
 
+/* Is a display other than a built-in panel connected to the GPU at slot? */
+int gpu_has_display(const char *slot);
+
 /*
  * Loads NVML from the NVIDIA driver at run time and opens the GPU at slot.
  * Wakes the GPU: check gpu_awake() first.

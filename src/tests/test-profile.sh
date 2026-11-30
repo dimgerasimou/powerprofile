@@ -76,6 +76,9 @@ nv=$S/bus/pci/devices/0000:01:00.0
 echo 0x10de > "$nv/vendor"
 echo 0x030000 > "$nv/class"
 echo active > "$nv/power/runtime_status"
+mkdir -p "$nv/drm/card0/card0-HDMI-A-1"
+hdmi=$nv/drm/card0/card0-HDMI-A-1/status
+echo connected > "$hdmi"
 
 ec=$S/devices/platform/msi-ec
 echo comfort > "$ec/shift_mode"
@@ -418,6 +421,16 @@ expect "a profile that inherits auto from [default] unlocks them" \
 unlock core
 unlock mem
 shutdown" "$(val "$root/nvml.log")"
+
+echo disconnected > "$hdmi"; : > "$root/nvml.log"
+pp --profile gaming >/dev/null 2>&1
+expect "without a display, clocks are released, not locked" "0 2" \
+	"$(grep -c '^lock' "$root/nvml.log") $(grep -c '^unlock' "$root/nvml.log")"
+printf '[bat]\nepp = power\n[ac]\ngpu_clock = 900\nclocks_without_display = on\n' > "$root/nodisp.conf"
+: > "$root/nvml.log"
+"$root/powerprofile" --config "$root/nodisp.conf" --profile ac >/dev/null 2>&1
+expect "clocks_without_display = on locks anyway" "lock core 900 900" "$(grep '^lock' "$root/nvml.log")"
+echo connected > "$hdmi"
 
 echo suspended > "$nv/power/runtime_status"; : > "$root/nvml.log"
 out=$(pp --profile gaming 2>&1)

@@ -185,6 +185,9 @@ builds with the sanitizers and `-fanalyzer`.
 - `nvidia_powerd` only does something where the firmware allows Dynamic
   Boost. Otherwise the service starts and logs that the firmware disabled
   it (`journalctl -u nvidia-powerd`); leave the key out then.
+- A clock floor can keep the GPU from suspending, so locks apply only while a
+  display is connected to it, unless the profile sets
+  `clocks_without_display = on`. Apply the profile again when displays change.
 - `mem_clock` exists because the NVIDIA driver drops the memory clock at
   idle (P5/P8) and stalls while switching it back up, which shows as a hitch
   on the first scroll after the screen sat still. A floor such as

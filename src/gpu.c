@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <glob.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -127,6 +128,30 @@ gpu_awake(const char *slot)
 
 	/* no runtime PM means it is always on */
 	return readfile(path, st, sizeof(st)) < 0 || strncmp(st, "suspend", 7) != 0;
+}
+
+int
+gpu_has_display(const char *slot)
+{
+	char pattern[320], st[32];
+	int found = 0;
+	glob_t g;
+
+	snprintf(pattern, sizeof(pattern),
+	         PCI_DEVICES "/%s/drm/card*/card*-*/status", slot);
+	if (glob(pattern, 0, NULL, &g) != 0)
+		return 0;
+
+	for (size_t i = 0; !found && i < g.gl_pathc; i++) {
+		if (strstr(g.gl_pathv[i], "-eDP-") || strstr(g.gl_pathv[i], "-LVDS-")
+		    || strstr(g.gl_pathv[i], "-DSI-"))
+			continue;
+		found = readfile(g.gl_pathv[i], st, sizeof(st)) == 0
+		        && strcmp(st, "connected") == 0;
+	}
+	globfree(&g);
+
+	return found;
 }
 
 int

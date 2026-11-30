@@ -163,6 +163,19 @@ Start or stop
 for Dynamic Boost. It only does something where the firmware allows Dynamic
 Boost; otherwise the service starts and logs that the firmware disabled it.
 .TP
+.B clocks_without_display
+.B on
+or
+.BR off ,
+the default. A clock floor can keep the GPU from suspending, so
+.B gpu_clock
+and
+.B mem_clock
+locks are applied only while an external display is connected to the NVIDIA
+GPU, and released otherwise.
+.B on
+locks regardless. Displays are checked only when a profile is applied.
+.TP
 .BR gpu_clock ", " mem_clock
 Lock the NVIDIA GPU's core or memory clock to a range, through NVML from the
 NVIDIA driver:

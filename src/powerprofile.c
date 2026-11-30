@@ -123,6 +123,7 @@ typedef struct {
 	char pl1[16];            /* watts, empty = firmware default */
 	char pl2[16];
 	char nvidia_powerd[8];
+	char clocks_without_display[8];
 	char gpu_clock[24];      /* "auto", "MHZ" or "MIN-MAX", MAX may be "max" */
 	char mem_clock[24];
 	char wifi_powersave[8];
@@ -177,6 +178,7 @@ static const Field fields[] = {
 	FIELD("brightness",     brightness,     F_INT,   1, 100, NULL),
 	FIELD("refresh",        refresh,        F_NUM,   0,   0, refresh_keywords),
 	FIELD("only",           only,           F_ENUM,  0,   0, only_values),
+	FIELD("clocks_without_display", clocks_without_display, F_ONOFF, 0, 0, NULL),
 	FIELD("run",            run,            F_STR,   0,   0, NULL),
 };
 
@@ -903,6 +905,8 @@ apply_ec(const Profile *p)
 
 /* NVIDIA clock locks through NVML. A suspended GPU is left alone: opening it
  * would wake it, and the driver drops its locks when it powers down anyway.
+ * A clock floor can keep the GPU from suspending, so without a display on it
+ * the locks are released instead, unless clocks_without_display is on.
  * A lock is reported when it cannot be applied; going back to auto is not,
  * since there is then nothing to undo.
  */
@@ -933,6 +937,15 @@ apply_gpu(const Profile *p)
 	if (!gpu_awake(slot)) {
 		vinfo("NVIDIA GPU %s is suspended, leaving its clocks alone", slot);
 		return;
+	}
+
+	if (locks && strcmp(p->clocks_without_display, "on") != 0
+	    && !gpu_has_display(slot)) {
+		vinfo("no display on NVIDIA GPU %s, not locking its clocks", slot);
+		for (size_t i = 0; i < 2; i++)
+			if (val[i][0])
+				val[i] = "auto";
+		locks = 0;
 	}
 
 	for (size_t i = 0; i < 2; i++) {
