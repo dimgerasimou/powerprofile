@@ -238,7 +238,7 @@ state() {
 		"$(val "$S/class/powercap/intel-rapl:0/constraint_1_power_limit_uw")" \
 		"$(val "$S/class/backlight/intel_backlight/brightness")"
 	printf 'last=%s override=%s' "$(val "$root/run/powerprofile-last")" \
-		"$(val "$root/run/powerprofile-override")"
+		"$(override)"
 }
 
 cpustate() {
@@ -255,6 +255,15 @@ ecstate() {
 
 battery() { echo 0 > "$S/class/power_supply/ACAD/online"; }
 plug()    { echo 1 > "$S/class/power_supply/ACAD/online"; }
+
+# the override of the power source in use
+override() {
+	if [ "$(cat "$S/class/power_supply/ACAD/online")" = 1 ]; then
+		val "$root/run/powerprofile-override-ac"
+	else
+		val "$root/run/powerprofile-override-bat"
+	fi
+}
 
 # --- battery, then a manual override on battery ---
 battery
@@ -278,7 +287,7 @@ echo 77777 > "$S/class/backlight/intel_backlight/brightness"
 pp --auto >/dev/null 2>&1
 expect "auto keeps saver, and leaves a dimmed screen alone" \
 	"77777" "$(val "$S/class/backlight/intel_backlight/brightness")"
-expect "auto on battery keeps the override" "saver" "$(val "$root/run/powerprofile-override")"
+expect "auto on battery keeps the override" "saver" "$(override)"
 
 pp --profile gaming >/dev/null 2>&1
 expect "gaming is refused on battery" "1" "$?"
@@ -307,8 +316,16 @@ expect "auto on AC keeps gaming" "gaming" "$(val "$root/run/powerprofile-last")"
 # --- unplug ---
 battery
 pp --auto >/dev/null 2>&1
-expect "unplugging drops the AC-only override and applies bat" \
-	"epp=power no_turbo=1 max_perf=100 aspm=powersupersave PL1=20000000 PL2=35000000 bright=38400 | last=bat override=-" "$(state)"
+expect "unplugging restores the battery override" \
+	"epp=power no_turbo=1 max_perf=50 aspm=powersupersave PL1=10000000 PL2=15000000 bright=19200 | last=saver override=saver" "$(state)"
+
+plug
+pp --auto >/dev/null 2>&1
+expect "replugging restores gaming" "gaming" "$(val "$root/run/powerprofile-last")"
+battery
+pp --profile bat >/dev/null 2>&1
+expect "choosing bat on battery keeps the AC override" "- gaming" \
+	"$(val "$root/run/powerprofile-override-bat") $(val "$root/run/powerprofile-override-ac")"
 
 expect "leaving gaming puts the governor and epb back" "gov=schedutil epb=balance-power" "$(cpustate)"
 expect "leaving gaming turns cooler_boost off; charge_end, named by no default, is left alone" \
@@ -399,11 +416,18 @@ expect "--dry-run runs neither iw nor the modifying nmcli command" \
 plug
 pp --profile gaming >/dev/null 2>&1
 pp --unset saver >/dev/null 2>&1
-expect "--unset leaves another override alone" "gaming" "$(val "$root/run/powerprofile-override")"
+expect "--unset leaves another override alone" "gaming" "$(override)"
 pp --dry-run --unset gaming >/dev/null 2>&1
-expect "--dry-run --unset changes nothing" "gaming" "$(val "$root/run/powerprofile-override")"
+expect "--dry-run --unset changes nothing" "gaming" "$(override)"
 pp --unset gaming >/dev/null 2>&1
-expect "--unset drops its own override" "-" "$(val "$root/run/powerprofile-override")"
+expect "--unset drops its own override" "-" "$(override)"
+pp --profile gaming >/dev/null 2>&1
+battery
+pp --unset gaming >/dev/null 2>&1
+plug
+pp --auto >/dev/null 2>&1
+expect "--unset on battery forgets the AC override too" "- ac" \
+	"$(override) $(val "$root/run/powerprofile-last")"
 
 # --- NVIDIA clock locks, through NVML ---
 plug; : > "$root/nvml.log"
@@ -520,7 +544,7 @@ named() {
 
 applied() {
 	printf 'last=%s override=%s' "$(val "$root/run/powerprofile-last")" \
-		"$(val "$root/run/powerprofile-override")"
+		"$(override)"
 }
 
 expect "the base profiles can have any name" "battery balanced gaming saver" \

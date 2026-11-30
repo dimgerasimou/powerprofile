@@ -52,7 +52,9 @@
 #define REQUIRE_ROOT 1
 #endif
 
-#define OVERRIDE_PATH  RUNDIR "/powerprofile-override"
+/* one manual override per power source */
+#define OVERRIDE(ac)   ((ac) ? RUNDIR "/powerprofile-override-ac" \
+                             : RUNDIR "/powerprofile-override-bat")
 #define RAPL_SAVE_PATH RUNDIR "/powerprofile-rapl"
 #define LOCK_PATH      RUNDIR "/powerprofile-lock"
 
@@ -212,6 +214,7 @@ static int         fits(const Profile *p, int ac);
 static const char *pick(int ac, const char *drop, char *ov, size_t ovsz);
 static int         is_base(const char *name);
 static void        take_lock(void);
+static void        forget(const char *name);
 static void        rapl_defaults(char *pl1, char *pl2);
 static const char *limit(const char *watts, const char *def, char *buf, size_t bufsz);
 static void        set_brightness(const char *pct);
@@ -662,7 +665,7 @@ fits(const Profile *p, int ac)
 	return 1;
 }
 
-/* The profile --auto chooses: the manual override, left in ov, if it still
+/* The profile --auto chooses: the source's manual override, left in ov, if it
  * fits the power source and is not drop, otherwise the on_ac or on_battery
  * profile.
  */
@@ -671,7 +674,7 @@ pick(int ac, const char *drop, char *ov, size_t ovsz)
 {
 	const Profile *p;
 
-	if (readfile(OVERRIDE_PATH, ov, ovsz) == 0 && (p = find(ov)) && fits(p, ac)
+	if (readfile(OVERRIDE(ac), ov, ovsz) == 0 && (p = find(ov)) && fits(p, ac)
 	    && (!drop || strcmp(ov, drop) != 0))
 		return ov;
 
@@ -1144,7 +1147,7 @@ action_status(void)
 	readfile(RAPL_PL1, p1, sizeof(p1));
 	readfile(RAPL_PL2, p2, sizeof(p2));
 
-	if (readfile(OVERRIDE_PATH, ov, sizeof(ov)) < 0)
+	if (readfile(OVERRIDE(ac_online()), ov, sizeof(ov)) < 0)
 		snprintf(ov, sizeof(ov), "none");
 	if (readfile(LAST_PATH, last, sizeof(last)) < 0)
 		snprintf(last, sizeof(last), "none");
@@ -1182,9 +1185,20 @@ action_list(void)
 	return 0;
 }
 
-/* --auto and --profile. A profile other than the on_battery and on_ac ones
- * is a manual override: it lasts until it stops fitting its `only =`, or
- * until another one is applied.
+/* Forgets name as either source's override, even the one not in use. */
+static void
+forget(const char *name)
+{
+	char ov[32];
+
+	for (int ac = 0; ac < 2; ac++)
+		if (readfile(OVERRIDE(ac), ov, sizeof(ov)) == 0 && strcmp(ov, name) == 0)
+			save(OVERRIDE(ac), NULL);
+}
+
+/* --auto, --unset and --profile. A profile other than the on_battery and on_ac ones
+ * is a manual override of the current power source: it is restored whenever
+ * that source returns, until another profile is applied on it.
  */
 static int
 action_apply(const Options *o)
@@ -1208,8 +1222,10 @@ action_apply(const Options *o)
 		const char *name = pick(ac, o->a == UNSET ? o->profile : NULL,
 		                        ov, sizeof(ov));
 
+		if (o->a == UNSET)
+			forget(o->profile);
 		if (name != ov)
-			save(OVERRIDE_PATH, NULL); /* stale or unset override */
+			save(OVERRIDE(ac), NULL); /* stale override */
 		p = find(name);
 	} else {
 		p = find(o->profile);
@@ -1218,7 +1234,7 @@ action_apply(const Options *o)
 			die("%s is for %s power", p->name,
 			    strcmp(p->only, "ac") == 0 ? "AC" : "battery");
 
-		save(OVERRIDE_PATH, is_base(p->name) ? NULL : p->name);
+		save(OVERRIDE(ac), is_base(p->name) ? NULL : p->name);
 	}
 
 	apply(p, readfile(LAST_PATH, last, sizeof(last)) < 0 || strcmp(last, p->name) != 0);
@@ -1240,9 +1256,9 @@ usage(void)
 	      "--status            Print the AC state and live values (default)\n"
 	      "--list              Print the profile names\n"
 	      "--auto              Apply the on_battery or on_ac profile from the AC\n"
-	      "                    adapter, keeping a manual override while it still fits\n"
+	      "                    adapter, or that source's manual override\n"
 	      "--profile NAME      Apply one profile now\n"
-	      "--unset NAME        Drop the manual override if it is NAME, then as --auto\n"
+	      "--unset NAME        Forget NAME as a manual override, then as --auto\n"
 	      "--dry-run           With --auto, --profile or --unset, only print\n"
 	      "--config FILE       Read FILE instead of " CONF_PATH "\n"
 	      "--verbose           Log what is being done to stderr\n"

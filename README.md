@@ -73,7 +73,7 @@ does it when the AC adapter is plugged or unplugged.
 ```
 powerprofile                          # status (default)
 powerprofile --list                   # the profile names
-powerprofile --auto                   # the on_battery or on_ac profile, keeping a manual override that still fits
+powerprofile --auto                   # the on_battery or on_ac profile, or the source's manual override
 powerprofile --profile gaming         # apply one profile now
 powerprofile --dry-run --profile saver
 powerprofile-x --once --verbose       # apply the current refresh rate once
@@ -130,10 +130,10 @@ each profile listing only its differences.
 - Every profile is applied in full: its own keys, then `[default]`'s for the
   rest. Nothing a previous profile set is left behind, unless no section
   names it.
-- A manual override (`gaming`, `saver`, ...) lasts until it stops fitting its
-  `only`, or another profile is applied: plugging in drops a `bat`-only
-  override, unplugging drops an `ac`-only one. Applying the `on_battery` or
-  `on_ac` profile by name is not an override, it clears any.
+- Each power source remembers its own manual override (`gaming`, `saver`, ...)
+  until reboot: unplug and replug the charger and `gaming` is back. Applying
+  the `on_battery` or `on_ac` profile by name clears the override of the
+  current source.
 - Brightness is applied only when the profile changes, so re-applying it
   after resume never undoes a brightness you set by hand.
 - The firmware RAPL limits are read the first time the tool runs after boot
