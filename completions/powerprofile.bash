@@ -9,7 +9,7 @@ _powerprofile()
 	_init_completion -s || return
 
 	case "$prev" in
-	--profile|--unset)
+	--profile|--request|--release)
 		local IFS=$'\n'
 		COMPREPLY=( $(compgen -W \
 			"$(powerprofile --list 2>/dev/null)" -- "$cur") )
@@ -25,7 +25,8 @@ _powerprofile()
 	$split && return
 
 	if [[ $cur == -* ]]; then
-		COMPREPLY=( $(compgen -W '--status --list --auto --profile --unset
+		COMPREPLY=( $(compgen -W '--status --list --auto --profile --reset
+			--request --release
 			--dry-run --config --verbose --version --help' -- "$cur") )
 	fi
 }

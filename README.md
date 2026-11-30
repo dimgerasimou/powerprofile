@@ -59,7 +59,7 @@ sudo udevadm control --reload
 1. Edit `/etc/powerprofile.conf`: set `backlight` and adjust the profiles.
    It must be owned by root and not writable by others.
 2. Passwordless manual switching: `conf/powerprofile.sudoers`, instructions
-   inside. Add one line per manual profile.
+   inside. Add one line per profile you apply or request.
 3. Put `powerprofile-x &` in your window manager's autostart.
 4. TLP: empty its CPU options (`CPU_ENERGY_PERF_POLICY_ON_AC=""`,
    `..._ON_BAT`, `CPU_BOOST_ON_AC`, `CPU_BOOST_ON_BAT`,
@@ -73,13 +73,16 @@ does it when the AC adapter is plugged or unplugged.
 ```
 powerprofile                          # status (default)
 powerprofile --list                   # the profile names
-powerprofile --auto                   # the on_battery or on_ac profile, or the source's manual override
-powerprofile --profile gaming         # apply one profile now
+powerprofile --auto                   # your choice, else the request, else on_battery or on_ac
+powerprofile --profile gaming         # choose a profile for this power source
+powerprofile --reset                  # forget that choice
+powerprofile --request docked         # for hooks, e.g. kanshi on plug
+powerprofile --release docked         # for hooks, e.g. kanshi on unplug
 powerprofile --dry-run --profile saver
 powerprofile-x --once --verbose       # apply the current refresh rate once
 ```
 
-`--auto` and `--profile` need root unless `--dry-run` is given. See
+All actions but `--status` and `--list` need root unless `--dry-run` is given. See
 `powerprofile --help`, `man powerprofile`, `man powerprofile-x` and
 `man powerprofile.conf`.
 
@@ -87,8 +90,8 @@ powerprofile-x --once --verbose       # apply the current refresh rate once
 
 `/etc/powerprofile.conf`, INI style, full-line `#` comments only. Two profiles
 are chosen automatically from the AC adapter, named by `on_battery` and
-`on_ac` (defaults `bat` and `ac`); both must exist. Any other section is a
-manual override.
+`on_ac` (defaults `bat` and `ac`); both must exist. Other sections are applied
+with `--profile` or `--request`.
 
 `[default]` is what every profile starts from: a profile takes each key it
 leaves out from there, so it only lists what differs. This is what makes
@@ -130,10 +133,10 @@ each profile listing only its differences.
 - Every profile is applied in full: its own keys, then `[default]`'s for the
   rest. Nothing a previous profile set is left behind, unless no section
   names it.
-- Each power source remembers its own manual override (`gaming`, `saver`, ...)
-  until reboot: unplug and replug the charger and `gaming` is back. Applying
-  the `on_battery` or `on_ac` profile by name clears the override of the
-  current source.
+- The first of these that fits the power source applies: your choice for it
+  (`--profile`, until `--reset`), the requested profile (`--request`, until
+  `--release`), the `on_ac` or `on_battery` profile. Each source keeps its own
+  choice, and choosing a default counts. Choices and requests end at reboot.
 - Brightness is applied only when the profile changes, so re-applying it
   after resume never undoes a brightness you set by hand.
 - The firmware RAPL limits are read the first time the tool runs after boot

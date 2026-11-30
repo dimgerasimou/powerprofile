@@ -4,12 +4,14 @@
 #   sudo chmod 440 /etc/sudoers.d/powerprofile && sudo visudo -c
 #
 # Exact arguments only: sudo refuses everything else, --config and
-# --dry-run included. Add one line per manual profile defined in
-# /etc/powerprofile.conf, and adjust the path if you built with another PREFIX.
+# --dry-run included. Add a line per profile in
+# /etc/powerprofile.conf that you apply or hooks request, and adjust the path if you built with another PREFIX.
 USER ALL=(root) NOPASSWD: /usr/local/bin/powerprofile --auto, \
 	/usr/local/bin/powerprofile --profile battery, \
 	/usr/local/bin/powerprofile --profile balanced, \
 	/usr/local/bin/powerprofile --profile docked, \
-	/usr/local/bin/powerprofile --unset docked,\
+	/usr/local/bin/powerprofile --request docked, \
+	/usr/local/bin/powerprofile --release docked, \
+	/usr/local/bin/powerprofile --reset, \
 	/usr/local/bin/powerprofile --profile gaming, \
 	/usr/local/bin/powerprofile --profile saver

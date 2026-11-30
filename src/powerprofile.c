@@ -52,9 +52,10 @@
 #define REQUIRE_ROOT 1
 #endif
 
-/* one manual override per power source */
+/* the user's choice, one per power source, and the one a hook asks for */
 #define OVERRIDE(ac)   ((ac) ? RUNDIR "/powerprofile-override-ac" \
                              : RUNDIR "/powerprofile-override-bat")
+#define REQUEST_PATH   RUNDIR "/powerprofile-request"
 #define RAPL_SAVE_PATH RUNDIR "/powerprofile-rapl"
 #define LOCK_PATH      RUNDIR "/powerprofile-lock"
 
@@ -92,7 +93,9 @@ typedef enum {
 	LIST,
 	AUTO,
 	PROFILE,
-	UNSET,
+	RESET,
+	REQUEST,
+	RELEASE,
 } Action;
 
 enum {
@@ -100,7 +103,9 @@ enum {
 	OPT_LIST,
 	OPT_AUTO,
 	OPT_PROFILE,
-	OPT_UNSET,
+	OPT_RESET,
+	OPT_REQUEST,
+	OPT_RELEASE,
 	OPT_DRYRUN,
 	OPT_CONFIG,
 	OPT_VERBOSE,
@@ -110,7 +115,7 @@ enum {
 
 typedef struct {
 	Action a;
-	const char *profile; /* --profile or --unset */
+	const char *profile; /* --profile, --request or --release */
 	const char *config;  /* --config */
 } Options;
 
@@ -211,10 +216,9 @@ static void        show_argv(char *const argv[]);
 static int         ac_online(void);
 static void        save(const char *path, const char *val);
 static int         fits(const Profile *p, int ac);
-static const char *pick(int ac, const char *drop, char *ov, size_t ovsz);
-static int         is_base(const char *name);
+static int         usable(const char *name, int ac);
 static void        take_lock(void);
-static void        forget(const char *name);
+static void        load_name(const char *path, char *buf, size_t bufsz);
 static void        rapl_defaults(char *pl1, char *pl2);
 static const char *limit(const char *watts, const char *def, char *buf, size_t bufsz);
 static void        set_brightness(const char *pct);
@@ -665,28 +669,13 @@ fits(const Profile *p, int ac)
 	return 1;
 }
 
-/* The profile --auto chooses: the source's manual override, left in ov, if it
- * fits the power source and is not drop, otherwise the on_ac or on_battery
- * profile.
- */
-static const char *
-pick(int ac, const char *drop, char *ov, size_t ovsz)
-{
-	const Profile *p;
-
-	if (readfile(OVERRIDE(ac), ov, ovsz) == 0 && (p = find(ov)) && fits(p, ac)
-	    && (!drop || strcmp(ov, drop) != 0))
-		return ov;
-
-	return ac ? on_ac : on_battery;
-}
-
-/* Is `name` one of the two profiles --auto chooses between? Any other
- * profile is a manual override. */
+/* Does name exist and fit the power source? */
 static int
-is_base(const char *name)
+usable(const char *name, int ac)
 {
-	return strcmp(name, on_battery) == 0 || strcmp(name, on_ac) == 0;
+	const Profile *p = find(name);
+
+	return p && fits(p, ac);
 }
 
 /* Serializes runs: boot, udev and the user can start one at the same time.
@@ -1128,7 +1117,7 @@ apply(const Profile *p, int first)
 static int
 action_status(void)
 {
-	char ov[32], last[32], drv[64], mode[32], gov[32], epp[64], epb[32];
+	char ov[32], req[32], last[32], drv[64], mode[32], gov[32], epp[64], epb[32];
 	char nt[16], mp[16], p1[32], p2[32], slot[32], err[160];
 	unsigned core, mem;
 
@@ -1149,6 +1138,8 @@ action_status(void)
 
 	if (readfile(OVERRIDE(ac_online()), ov, sizeof(ov)) < 0)
 		snprintf(ov, sizeof(ov), "none");
+	if (readfile(REQUEST_PATH, req, sizeof(req)) < 0)
+		snprintf(req, sizeof(req), "none");
 	if (readfile(LAST_PATH, last, sizeof(last)) < 0)
 		snprintf(last, sizeof(last), "none");
 
@@ -1157,6 +1148,9 @@ action_status(void)
 	       "epp: %s  epb: %s  no_turbo: %s  max_perf: %s%%  PL1: %s  PL2: %s\n",
 	       ac_online() ? "yes" : "no", last, ov, drv, mode, gov, epp, epb, nt, mp,
 	       p1, p2);
+
+	/* kept off the first line, which scripts parse */
+	printf("request: %s\n", req);
 
 	/* only a GPU that is already awake is asked, so this never wakes it */
 	if (gpu_find(slot, sizeof(slot)) == 0) {
@@ -1185,29 +1179,28 @@ action_list(void)
 	return 0;
 }
 
-/* Forgets name as either source's override, even the one not in use. */
+/* The name saved in path, or empty. */
 static void
-forget(const char *name)
+load_name(const char *path, char *buf, size_t bufsz)
 {
-	char ov[32];
-
-	for (int ac = 0; ac < 2; ac++)
-		if (readfile(OVERRIDE(ac), ov, sizeof(ov)) == 0 && strcmp(ov, name) == 0)
-			save(OVERRIDE(ac), NULL);
+	if (readfile(path, buf, bufsz) < 0)
+		buf[0] = '\0';
 }
 
-/* --auto, --unset and --profile. A profile other than the on_battery and on_ac ones
- * is a manual override of the current power source: it is restored whenever
- * that source returns, until another profile is applied on it.
+/* Applies the first of these that fits the power source: the user's choice
+ * for it (--profile, until --reset), the profile a hook asked for (--request,
+ * until --release), the on_ac or on_battery profile.
  */
 static int
 action_apply(const Options *o)
 {
 	const Profile *p;
-	char ov[32], last[32];
+	char choice[32], req[32], last[32];
+	const char *name;
 	int ac;
 
-	if (o->profile && !find(o->profile))
+	/* releasing a profile the config no longer has is fine */
+	if ((o->a == PROFILE || o->a == REQUEST) && !find(o->profile))
 		die("no such profile \"%s\"", o->profile);
 
 	if (REQUIRE_ROOT && !dry && geteuid() != 0)
@@ -1217,25 +1210,47 @@ action_apply(const Options *o)
 		take_lock();
 
 	ac = ac_online();
+	load_name(OVERRIDE(ac), choice, sizeof(choice));
+	load_name(REQUEST_PATH, req, sizeof(req));
 
-	if (o->a == AUTO || o->a == UNSET) {
-		const char *name = pick(ac, o->a == UNSET ? o->profile : NULL,
-		                        ov, sizeof(ov));
-
-		if (o->a == UNSET)
-			forget(o->profile);
-		if (name != ov)
-			save(OVERRIDE(ac), NULL); /* stale override */
-		p = find(name);
-	} else {
+	switch (o->a) {
+	case PROFILE:
 		p = find(o->profile);
-
 		if (!fits(p, ac))
 			die("%s is for %s power", p->name,
 			    strcmp(p->only, "ac") == 0 ? "AC" : "battery");
-
-		save(OVERRIDE(ac), is_base(p->name) ? NULL : p->name);
+		snprintf(choice, sizeof(choice), "%s", p->name);
+		break;
+	case RESET:
+		choice[0] = '\0';
+		break;
+	case REQUEST: /* kept even if it does not fit now */
+		snprintf(req, sizeof(req), "%s", find(o->profile)->name);
+		break;
+	case RELEASE:
+		if (strcmp(req, o->profile) == 0)
+			req[0] = '\0';
+		break;
+	default:
+		break;
 	}
+
+	/* the config may have changed since these were saved */
+	if (choice[0] && !usable(choice, ac))
+		choice[0] = '\0';
+	if (req[0] && !find(req))
+		req[0] = '\0';
+
+	save(OVERRIDE(ac), choice[0] ? choice : NULL);
+	save(REQUEST_PATH, req[0] ? req : NULL);
+
+	if (choice[0])
+		name = choice;
+	else if (req[0] && usable(req, ac))
+		name = req;
+	else
+		name = ac ? on_ac : on_battery;
+	p = find(name);
 
 	apply(p, readfile(LAST_PATH, last, sizeof(last)) < 0 || strcmp(last, p->name) != 0);
 
@@ -1248,22 +1263,25 @@ usage(void)
 	printf("usage: %s [options]\n%s", get_name(),
 	      "\tOptions:\n"
 	      "\t\t[--help][--version]\n"
-	      "\t\t[--status][--list][--auto][--profile name][--unset name]\n"
+	      "\t\t[--status][--list][--auto][--reset]\n"
+	      "\t\t[--profile name][--request name][--release name]\n"
 	      "\t\t[--dry-run][--config file][--verbose]\n"
 	      "\n"
 	      "--help              Print this message and exit\n"
 	      "--version           Print version and exit\n"
 	      "--status            Print the AC state and live values (default)\n"
 	      "--list              Print the profile names\n"
-	      "--auto              Apply the on_battery or on_ac profile from the AC\n"
-	      "                    adapter, or that source's manual override\n"
-	      "--profile NAME      Apply one profile now\n"
-	      "--unset NAME        Forget NAME as a manual override, then as --auto\n"
-	      "--dry-run           With --auto, --profile or --unset, only print\n"
+	      "--auto              Apply your choice, else the requested profile, else\n"
+	      "                    the on_ac or on_battery one\n"
+	      "--profile NAME      Choose a profile for the current power source\n"
+	      "--reset             Forget your choice for the current power source\n"
+	      "--request NAME      For hooks: ask for a profile; your choice wins\n"
+	      "--release NAME      For hooks: withdraw the request, if it is NAME\n"
+	      "--dry-run           Print what would be done, change nothing\n"
 	      "--config FILE       Read FILE instead of " CONF_PATH "\n"
 	      "--verbose           Log what is being done to stderr\n"
 	      "\n"
-	      "--auto, --profile and --unset need root unless --dry-run is given.\n");
+	      "All but --status and --list need root unless --dry-run is given.\n");
 }
 
 static void
@@ -1280,7 +1298,9 @@ options_parse(Options *o, int argc, char *argv[])
 		{ "list",    no_argument,       0, OPT_LIST    },
 		{ "auto",    no_argument,       0, OPT_AUTO    },
 		{ "profile", required_argument, 0, OPT_PROFILE },
-		{ "unset",   required_argument, 0, OPT_UNSET   },
+		{ "reset",   no_argument,       0, OPT_RESET   },
+		{ "request", required_argument, 0, OPT_REQUEST },
+		{ "release", required_argument, 0, OPT_RELEASE },
 		{ "dry-run", no_argument,       0, OPT_DRYRUN  },
 		{ "config",  required_argument, 0, OPT_CONFIG  },
 		{ "verbose", no_argument,       0, OPT_VERBOSE },
@@ -1313,9 +1333,20 @@ options_parse(Options *o, int argc, char *argv[])
 			o->profile = optarg;
 			break;
 
-		case OPT_UNSET:
+		case OPT_RESET:
 			nactions++;
-			o->a = UNSET;
+			o->a = RESET;
+			break;
+
+		case OPT_REQUEST:
+			nactions++;
+			o->a = REQUEST;
+			o->profile = optarg;
+			break;
+
+		case OPT_RELEASE:
+			nactions++;
+			o->a = RELEASE;
 			o->profile = optarg;
 			break;
 
@@ -1348,7 +1379,7 @@ options_parse(Options *o, int argc, char *argv[])
 		argerr("unexpected argument \"%s\"", argv[optind]);
 
 	if (nactions > 1)
-		argerr("only one of --status, --list, --auto, --profile or --unset at a time");
+		argerr("only one action at a time");
 }
 
 int

@@ -324,7 +324,7 @@ pp --auto >/dev/null 2>&1
 expect "replugging restores gaming" "gaming" "$(val "$root/run/powerprofile-last")"
 battery
 pp --profile bat >/dev/null 2>&1
-expect "choosing bat on battery keeps the AC override" "- gaming" \
+expect "choosing bat on battery keeps the AC choice" "bat gaming" \
 	"$(val "$root/run/powerprofile-override-bat") $(val "$root/run/powerprofile-override-ac")"
 
 expect "leaving gaming puts the governor and epb back" "gov=schedutil epb=balance-power" "$(cpustate)"
@@ -412,22 +412,66 @@ esac
 expect "--dry-run runs neither iw nor the modifying nmcli command" \
 	"-t -f DEVICE,CON-UUID device|0" "$(val "$root/nmcli.log")|$(wc -c < "$root/iw.log" | tr -d ' ')"
 
-# --- --unset ---
+# --- the user's choice, then a hook's request, then the default ---
+rm -f "$root"/run/powerprofile-override-* "$root/run/powerprofile-request"
+req() { val "$root/run/powerprofile-request"; }
+now() { val "$root/run/powerprofile-last"; }
+run() { pp "$@" >/dev/null 2>&1; }
+
 plug
-pp --profile gaming >/dev/null 2>&1
-pp --unset saver >/dev/null 2>&1
-expect "--unset leaves another override alone" "gaming" "$(override)"
-pp --dry-run --unset gaming >/dev/null 2>&1
-expect "--dry-run --unset changes nothing" "gaming" "$(override)"
-pp --unset gaming >/dev/null 2>&1
-expect "--unset drops its own override" "-" "$(override)"
-pp --profile gaming >/dev/null 2>&1
-battery
-pp --unset gaming >/dev/null 2>&1
-plug
-pp --auto >/dev/null 2>&1
-expect "--unset on battery forgets the AC override too" "- ac" \
-	"$(override) $(val "$root/run/powerprofile-last")"
+run --profile gaming; run --request saver; run --request gaming; run --request ac
+expect "a request does not replace the user's choice" "gaming ac" "$(now) $(req)"
+run --reset
+expect "--reset lets the request through" "ac - ac" "$(now) $(override) $(req)"
+run --release ac
+expect "releasing the request leaves the default" "ac -" "$(now) $(req)"
+
+run --request gaming
+expect "a request replaces the default" "gaming -" "$(now) $(override)"
+run --profile ac
+expect "choosing the default beats a request" "ac ac gaming" "$(now) $(override) $(req)"
+run --release gaming
+expect "releasing a request keeps the choice" "ac ac -" "$(now) $(override) $(req)"
+run --reset
+
+battery; run --auto
+run --request gaming
+expect "a request that does not fit is accepted" "0" "$?"
+expect "...and kept while the default applies" "bat gaming" "$(now) $(req)"
+plug; run --auto
+expect "...until charger power lets it apply" "gaming" "$(now)"
+battery; run --auto
+run --profile saver
+plug; run --auto
+expect "a battery choice does not hide the request on AC" "gaming" "$(now)"
+battery; run --auto
+expect "...and returns on battery" "saver" "$(now)"
+run --release gaming
+expect "release works while the request does not fit" "saver -" "$(now) $(req)"
+
+plug; run --request gaming
+run --release saver
+expect "releasing another name changes nothing" "gaming" "$(req)"
+run --dry-run --release gaming
+run --dry-run --profile saver
+run --dry-run --reset
+expect "--dry-run changes no saved state" "gaming" "$(req)"
+case $(pp --dry-run --release gaming 2>&1) in
+*cooler_boost*) ok "ok    " "--dry-run --release says what would apply" ;;
+*) ok "FAIL  " "--dry-run --release printed nothing useful"; failures=$((failures + 1)) ;;
+esac
+echo removed-profile > "$root/run/powerprofile-request"
+run --auto
+expect "a request the config no longer has is dropped" "ac -" "$(now) $(req)"
+run --request nosuch
+expect "requesting an unknown profile is refused" "1" "$?"
+run --request gaming
+case $(pp --status 2>/dev/null) in
+*"override: none"*"
+request: gaming"*) ok "ok    " "--status shows the request on its own line" ;;
+*) ok "FAIL  " "--status request line"; failures=$((failures + 1)) ;;
+esac
+run --release gaming
 
 # --- NVIDIA clock locks, through NVML ---
 plug; : > "$root/nvml.log"
@@ -557,8 +601,9 @@ expect "a manual override still works with renamed base profiles" \
 named --auto >/dev/null 2>&1
 expect "auto keeps the override" "last=saver override=saver" "$(applied)"
 named --profile battery >/dev/null 2>&1
-expect "applying the on_battery profile clears the override" \
-	"last=battery override=-" "$(applied)"
+expect "choosing the on_battery profile is a choice too" \
+	"last=battery override=battery" "$(applied)"
+named --reset >/dev/null 2>&1
 
 plug
 named --auto >/dev/null 2>&1
@@ -566,8 +611,10 @@ expect "auto on AC applies the on_ac profile" "last=balanced override=-" "$(appl
 named --profile gaming >/dev/null 2>&1
 expect "gaming is an override on AC" "last=gaming override=gaming" "$(applied)"
 named --profile balanced >/dev/null 2>&1
-expect "applying the on_ac profile clears the override" \
-	"last=balanced override=-" "$(applied)"
+expect "choosing the on_ac profile replaces it" \
+	"last=balanced override=balanced" "$(applied)"
+named --reset >/dev/null 2>&1
+expect "--reset returns to the default" "last=balanced override=-" "$(applied)"
 
 battery
 named --auto >/dev/null 2>&1

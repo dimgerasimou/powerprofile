@@ -22,8 +22,10 @@ and
 .B on_ac
 (see
 .BR "GLOBAL KEYS" ).
-Both must exist. Any other profile is a manual override, applied with
-.BR "powerprofile \-\-profile" .
+Both must exist. Any other profile is applied with
+.BR "powerprofile \-\-profile" " or " \-\-request ;
+see
+.BR powerprofile (1).
 
 .PP
 A key that neither the profile nor
@@ -88,11 +90,7 @@ applies on AC power. Default:
 .PP
 Both must name a profile in the file, and neither can be
 .BR default .
-Applying one of them by name with
-.B \-\-profile
-clears the manual override, like
-.B \-\-auto
-does, while any other profile becomes the override. They are profile names;
+They are profile names;
 the
 .B only
 key takes power sources, and is not affected.

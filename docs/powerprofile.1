@@ -8,7 +8,10 @@ powerprofile \- switch between laptop power profiles
 .RB [ \-\-auto ]
 .RB [ \-\-profile
 .IR name ]
-.RB [ \-\-unset
+.RB [ \-\-reset ]
+.RB [ \-\-request
+.IR name ]
+.RB [ \-\-release
 .IR name ]
 .RB [ \-\-dry\-run ]
 .RB [ \-\-config
@@ -39,11 +42,29 @@ in the configuration, which default to
 .B bat
 and
 .BR ac .
-Any other profile, such as
+Other profiles, such as
 .B gaming
 or
 .BR saver ,
-is a manual override.
+are applied on demand. The first of these that fits the power source is used:
+.IP 1. 3
+your choice for that source, made with
+.BR \-\-profile ,
+until
+.B \-\-reset
+or reboot;
+.IP 2. 3
+the profile a hook asked for with
+.BR \-\-request ,
+until
+.B \-\-release
+or reboot;
+.IP 3. 3
+the
+.B on_ac
+or
+.B on_battery
+profile.
 
 .PP
 .B powerprofile
@@ -62,8 +83,8 @@ prints its status, equivalent to
 .SH OPTIONS
 .TP
 .B \-\-status
-Print whether the AC adapter is online, the profile applied last, the manual
-override if any, the cpufreq driver and governor, and the live CPU and RAPL values.
+Print whether the AC adapter is online, the profile applied last, your choice
+("override") and the requested profile if any, the cpufreq driver and governor, and the live CPU and RAPL values.
 .B epp: n/a
 means this machine has no energy performance preference, which needs HWP
 (Intel Speed Shift); the governor and the energy performance bias are the
@@ -78,36 +99,32 @@ default.
 Print the profile names, one per line, for completion and scripts.
 .TP
 .B \-\-auto
-Apply the
-.B on_ac
-profile on AC power and the
-.B on_battery
-profile on battery. Each power source remembers its own manual override until reboot, and
-.B \-\-auto
-restores it when that source returns.
+Apply the first that fits, as described above. It changes no choice or request;
+it only drops saved ones that the configuration no longer allows.
 .TP
 .BI \-\-profile " NAME"
-Apply the profile NAME now. A profile other than the
+Choose NAME for the current power source. This includes the
 .B on_battery
 and
 .B on_ac
-ones becomes the manual override. A profile that is limited by
+profiles. Each source keeps its own choice. A profile limited by
 .B only
 to the other power source is refused.
 .TP
-.BI \-\-unset " NAME"
-Forget NAME as a manual override, on both power sources, then apply as
-.B \-\-auto
-does. Any other override is kept. Meant for hooks that undo their own
-.BR \-\-profile ,
-such as on unplugging a monitor.
+.B \-\-reset
+Forget your choice for the current power source.
+.TP
+.BI \-\-request " NAME"
+For hooks, such as on plugging in a monitor: ask for NAME. Your choice wins
+over it. A request that does not fit the power source is kept and applies when
+one it fits returns. There is one request; a new one replaces it.
+.TP
+.BI \-\-release " NAME"
+Withdraw the request if it is NAME. Choices are not touched.
 .TP
 .B \-\-dry\-run
-With
-.B \-\-auto
-or
-.BR \-\-profile ,
-print what would be done and change nothing. Needs no privileges.
+With any action that applies a profile, print what would be done and change
+nothing. Needs no privileges.
 .TP
 .BI \-\-config " FILE"
 Read FILE instead of
@@ -183,7 +200,10 @@ executes as root.
 The profile applied last.
 .TP
 .IR /run/powerprofile\-override\-ac ", " /run/powerprofile\-override\-bat
-The manual override of each power source.
+Your choice for each power source.
+.TP
+.I /run/powerprofile\-request
+The requested profile.
 .TP
 .I /run/powerprofile\-lock
 Held while a profile is applied, so that runs do not overlap. A
