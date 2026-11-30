@@ -19,12 +19,14 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <glob.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -52,6 +54,7 @@
 
 #define OVERRIDE_PATH  RUNDIR "/powerprofile-override"
 #define RAPL_SAVE_PATH RUNDIR "/powerprofile-rapl"
+#define LOCK_PATH      RUNDIR "/powerprofile-lock"
 
 #define CPU_EPP      SYSFS "/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference"
 #define CPU0_EPP     SYSFS "/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"
@@ -204,6 +207,7 @@ static void        save(const char *path, const char *val);
 static int         fits(const Profile *p, int ac);
 static const char *pick(int ac, char *ov, size_t ovsz);
 static int         is_base(const char *name);
+static void        take_lock(void);
 static void        rapl_defaults(char *pl1, char *pl2);
 static const char *limit(const char *watts, const char *def, char *buf, size_t bufsz);
 static void        set_brightness(const char *pct);
@@ -674,6 +678,18 @@ static int
 is_base(const char *name)
 {
 	return strcmp(name, on_battery) == 0 || strcmp(name, on_ac) == 0;
+}
+
+/* Serializes runs: boot, udev and the user can start one at the same time.
+ * Held until exit; close-on-exec so that nothing run = starts inherits it.
+ */
+static void
+take_lock(void)
+{
+	int fd = open(LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
+	if (fd < 0 || flock(fd, LOCK_EX) < 0)
+		die("%s:", LOCK_PATH);
 }
 
 /* The firmware RAPL limits, captured the first time this runs after boot so
@@ -1165,6 +1181,9 @@ action_apply(const Options *o)
 
 	if (REQUIRE_ROOT && !dry && geteuid() != 0)
 		die("must run as root (use sudo)");
+
+	if (!dry)
+		take_lock();
 
 	ac = ac_online();
 

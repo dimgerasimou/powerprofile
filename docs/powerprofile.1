@@ -177,6 +177,12 @@ The profile applied last.
 .I /run/powerprofile\-override
 The active manual override.
 .TP
+.I /run/powerprofile\-lock
+Held while a profile is applied, so that runs do not overlap. A
+.B run
+command must therefore not wait for another
+.BR powerprofile .
+.TP
 .I /run/powerprofile\-rapl
 The firmware RAPL limits captured this boot.
 
