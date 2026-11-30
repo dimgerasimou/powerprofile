@@ -1,2 +1,4 @@
-# Pick bat or ac again when the AC adapter is plugged or unplugged.
-SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains", RUN+="@BINDIR@/powerprofile --auto"
+# Pick bat or ac again when the AC adapter is plugged or unplugged. RUN is
+# only for short tasks, so the unit does the work. restart, not start: an
+# event during a run must not be merged into it.
+SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains", RUN+="/usr/bin/systemctl --no-block restart powerprofile.service"

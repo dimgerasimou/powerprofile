@@ -2,6 +2,8 @@
 Description=Apply the power profile
 Documentation=man:powerprofile(1) man:powerprofile.conf(5)
 After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+# repeated AC events must not trip the start limit
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
