@@ -90,6 +90,7 @@ typedef enum {
 	LIST,
 	AUTO,
 	PROFILE,
+	UNSET,
 } Action;
 
 enum {
@@ -97,6 +98,7 @@ enum {
 	OPT_LIST,
 	OPT_AUTO,
 	OPT_PROFILE,
+	OPT_UNSET,
 	OPT_DRYRUN,
 	OPT_CONFIG,
 	OPT_VERBOSE,
@@ -106,7 +108,7 @@ enum {
 
 typedef struct {
 	Action a;
-	const char *profile; /* --profile */
+	const char *profile; /* --profile or --unset */
 	const char *config;  /* --config */
 } Options;
 
@@ -205,7 +207,7 @@ static void        show_argv(char *const argv[]);
 static int         ac_online(void);
 static void        save(const char *path, const char *val);
 static int         fits(const Profile *p, int ac);
-static const char *pick(int ac, char *ov, size_t ovsz);
+static const char *pick(int ac, const char *drop, char *ov, size_t ovsz);
 static int         is_base(const char *name);
 static void        take_lock(void);
 static void        rapl_defaults(char *pl1, char *pl2);
@@ -659,14 +661,16 @@ fits(const Profile *p, int ac)
 }
 
 /* The profile --auto chooses: the manual override, left in ov, if it still
- * fits the power source, otherwise the on_ac or on_battery profile.
+ * fits the power source and is not drop, otherwise the on_ac or on_battery
+ * profile.
  */
 static const char *
-pick(int ac, char *ov, size_t ovsz)
+pick(int ac, const char *drop, char *ov, size_t ovsz)
 {
 	const Profile *p;
 
-	if (readfile(OVERRIDE_PATH, ov, ovsz) == 0 && (p = find(ov)) && fits(p, ac))
+	if (readfile(OVERRIDE_PATH, ov, ovsz) == 0 && (p = find(ov)) && fits(p, ac)
+	    && (!drop || strcmp(ov, drop) != 0))
 		return ov;
 
 	return ac ? on_ac : on_battery;
@@ -1176,7 +1180,7 @@ action_apply(const Options *o)
 	char ov[32], last[32];
 	int ac;
 
-	if (o->a == PROFILE && !(p = find(o->profile)))
+	if (o->profile && !find(o->profile))
 		die("no such profile \"%s\"", o->profile);
 
 	if (REQUIRE_ROOT && !dry && geteuid() != 0)
@@ -1187,11 +1191,12 @@ action_apply(const Options *o)
 
 	ac = ac_online();
 
-	if (o->a == AUTO) {
-		const char *name = pick(ac, ov, sizeof(ov));
+	if (o->a == AUTO || o->a == UNSET) {
+		const char *name = pick(ac, o->a == UNSET ? o->profile : NULL,
+		                        ov, sizeof(ov));
 
 		if (name != ov)
-			save(OVERRIDE_PATH, NULL); /* stale override */
+			save(OVERRIDE_PATH, NULL); /* stale or unset override */
 		p = find(name);
 	} else {
 		p = find(o->profile);
@@ -1214,7 +1219,7 @@ usage(void)
 	printf("usage: %s [options]\n%s", get_name(),
 	      "\tOptions:\n"
 	      "\t\t[--help][--version]\n"
-	      "\t\t[--status][--list][--auto][--profile name]\n"
+	      "\t\t[--status][--list][--auto][--profile name][--unset name]\n"
 	      "\t\t[--dry-run][--config file][--verbose]\n"
 	      "\n"
 	      "--help              Print this message and exit\n"
@@ -1224,11 +1229,12 @@ usage(void)
 	      "--auto              Apply the on_battery or on_ac profile from the AC\n"
 	      "                    adapter, keeping a manual override while it still fits\n"
 	      "--profile NAME      Apply one profile now\n"
-	      "--dry-run           With --auto or --profile, print what would be done\n"
+	      "--unset NAME        Drop the manual override if it is NAME, then as --auto\n"
+	      "--dry-run           With --auto, --profile or --unset, only print\n"
 	      "--config FILE       Read FILE instead of " CONF_PATH "\n"
 	      "--verbose           Log what is being done to stderr\n"
 	      "\n"
-	      "--auto and --profile need root unless --dry-run is given.\n");
+	      "--auto, --profile and --unset need root unless --dry-run is given.\n");
 }
 
 static void
@@ -1245,6 +1251,7 @@ options_parse(Options *o, int argc, char *argv[])
 		{ "list",    no_argument,       0, OPT_LIST    },
 		{ "auto",    no_argument,       0, OPT_AUTO    },
 		{ "profile", required_argument, 0, OPT_PROFILE },
+		{ "unset",   required_argument, 0, OPT_UNSET   },
 		{ "dry-run", no_argument,       0, OPT_DRYRUN  },
 		{ "config",  required_argument, 0, OPT_CONFIG  },
 		{ "verbose", no_argument,       0, OPT_VERBOSE },
@@ -1277,6 +1284,12 @@ options_parse(Options *o, int argc, char *argv[])
 			o->profile = optarg;
 			break;
 
+		case OPT_UNSET:
+			nactions++;
+			o->a = UNSET;
+			o->profile = optarg;
+			break;
+
 		case OPT_DRYRUN:
 			dry = 1;
 			break;
@@ -1306,7 +1319,7 @@ options_parse(Options *o, int argc, char *argv[])
 		argerr("unexpected argument \"%s\"", argv[optind]);
 
 	if (nactions > 1)
-		argerr("only one of --status, --list, --auto or --profile at a time");
+		argerr("only one of --status, --list, --auto, --profile or --unset at a time");
 }
 
 int

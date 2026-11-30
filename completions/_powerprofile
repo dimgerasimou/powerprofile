@@ -14,6 +14,7 @@ _powerprofile()
 		'--list[print the profile names]' \
 		'--auto[apply bat or ac from the AC adapter]' \
 		'--profile=[apply one profile now]:profile:->profiles' \
+		'--unset=[drop the override if it is this profile]:profile:->profiles' \
 		'--dry-run[print what would be done]' \
 		'--config=[read another config file]:config file:_files' \
 		'--verbose[log actions to stderr]'

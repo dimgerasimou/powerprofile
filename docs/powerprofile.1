@@ -8,6 +8,8 @@ powerprofile \- switch between laptop power profiles
 .RB [ \-\-auto ]
 .RB [ \-\-profile
 .IR name ]
+.RB [ \-\-unset
+.IR name ]
 .RB [ \-\-dry\-run ]
 .RB [ \-\-config
 .IR file ]
@@ -93,6 +95,13 @@ and
 ones becomes the manual override. A profile that is limited by
 .B only
 to the other power source is refused.
+.TP
+.BI \-\-unset " NAME"
+Drop the manual override if it is NAME, then apply as
+.B \-\-auto
+does. Any other override is kept. Meant for hooks that undo their own
+.BR \-\-profile ,
+such as on unplugging a monitor.
 .TP
 .B \-\-dry\-run
 With

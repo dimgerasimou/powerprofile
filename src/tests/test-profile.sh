@@ -392,6 +392,16 @@ esac
 expect "--dry-run runs neither iw nor the modifying nmcli command" \
 	"-t -f DEVICE,CON-UUID device|0" "$(val "$root/nmcli.log")|$(wc -c < "$root/iw.log" | tr -d ' ')"
 
+# --- --unset ---
+plug
+pp --profile gaming >/dev/null 2>&1
+pp --unset saver >/dev/null 2>&1
+expect "--unset leaves another override alone" "gaming" "$(val "$root/run/powerprofile-override")"
+pp --dry-run --unset gaming >/dev/null 2>&1
+expect "--dry-run --unset changes nothing" "gaming" "$(val "$root/run/powerprofile-override")"
+pp --unset gaming >/dev/null 2>&1
+expect "--unset drops its own override" "-" "$(val "$root/run/powerprofile-override")"
+
 # --- NVIDIA clock locks, through NVML ---
 plug; : > "$root/nvml.log"
 pp --profile gaming >/dev/null 2>&1

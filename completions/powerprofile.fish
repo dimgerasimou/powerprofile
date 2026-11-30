@@ -13,6 +13,7 @@ complete -c powerprofile -l status  -d 'Print the AC state and live values'
 complete -c powerprofile -l list    -d 'Print the profile names'
 complete -c powerprofile -l auto    -d 'Apply bat or ac from the AC adapter'
 complete -c powerprofile -l profile -d 'Apply one profile now' -x -a '(__powerprofile_profiles)'
+complete -c powerprofile -l unset   -d 'Drop the override if it is this profile' -x -a '(__powerprofile_profiles)'
 complete -c powerprofile -l dry-run -d 'Print what would be done'
 complete -c powerprofile -l config  -d 'Read another config file' -r -F
 complete -c powerprofile -l verbose -d 'Log actions to stderr'
