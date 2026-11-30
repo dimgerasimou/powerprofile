@@ -76,8 +76,8 @@ powerprofile --list                   # the profile names
 powerprofile --auto                   # your choice, else the request, else on_battery or on_ac
 powerprofile --profile gaming         # choose a profile for this power source
 powerprofile --reset                  # forget that choice
-powerprofile --request docked         # for hooks, e.g. kanshi on plug
-powerprofile --release docked         # for hooks, e.g. kanshi on unplug
+powerprofile --request gaming         # for hooks, e.g. a game starting
+powerprofile --release gaming         # for hooks, e.g. a game exiting
 powerprofile --dry-run --profile saver
 powerprofile-x --once --verbose       # apply the current refresh rate once
 ```
