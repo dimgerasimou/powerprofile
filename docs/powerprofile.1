@@ -1,24 +1,24 @@
-.TH POWERPROFILE 1 "September 2026" "powerprofile VERSION" "General Commands Manual"
+.TH POWERPROFILE 1 "December 2026" "powerprofile VERSION" "General Commands Manual"
 .SH NAME
 powerprofile \- switch between laptop power profiles
 .SH SYNOPSIS
 .B powerprofile
-.RB [ \-\-status ]
-.RB [ \-\-list ]
-.RB [ \-\-auto ]
-.RB [ \-\-profile
+.RI [ options ]
+.RB [ status | list | auto | reset ]
+.br
+.B powerprofile
+.RI [ options ]
+.RB { set | request | release }
+.I name
+.br
+.B powerprofile
+.RI [ options ]
+.B watch
+.RB [ \-\-once ]
+.RB [ \-\-output
 .IR name ]
-.RB [ \-\-reset ]
-.RB [ \-\-request
-.IR name ]
-.RB [ \-\-release
-.IR name ]
-.RB [ \-\-dry\-run ]
-.RB [ \-\-config
-.IR file ]
-.RB [ \-\-verbose ]
-.RB [ \-\-version ]
-.RB [ \-\-help ]
+.RB [ \-\-exec
+.IR command ]
 
 .SH DESCRIPTION
 .B powerprofile
@@ -28,8 +28,8 @@ A profile can set the CPU energy performance preference, turbo and
 performance cap, the RAPL power limits, PCIe ASPM, Wi\-Fi power saving, the
 embedded controller settings of an MSI laptop (through the
 .BR msi\-ec
-kernel driver), nvidia\-powerd, the NVIDIA GPU's clock locks, and the
-screen brightness, and can run an extra command.
+kernel driver), nvidia\-powerd, the NVIDIA GPU's clock locks, the screen
+brightness and the display refresh rate, and can run an extra command.
 See
 .BR powerprofile.conf (5).
 
@@ -49,15 +49,15 @@ or
 are applied on demand. The first of these that fits the power source is used:
 .IP 1. 3
 your choice for that source, made with
-.BR \-\-profile ,
+.BR set ,
 until
-.B \-\-reset
+.B reset
 or reboot;
 .IP 2. 3
 the profile a hook asked for with
-.BR \-\-request ,
+.BR request ,
 until
-.B \-\-release
+.B release
 or reboot;
 .IP 3. 3
 the
@@ -67,22 +67,15 @@ or
 profile.
 
 .PP
-.B powerprofile
-runs as root and never talks to X. The display refresh rate of a profile is
-applied by
-.BR powerprofile\-x (1),
-which follows the profile recorded in
-.IR /run/powerprofile\-last .
+Applying a profile runs as root and never touches the display. The refresh
+rate is set by
+.BR "powerprofile watch" ,
+which runs as you, in your session; see
+.BR WATCH .
 
-.PP
-With no options,
-.B powerprofile
-prints its status, equivalent to
-.BR \-\-status .
-
-.SH OPTIONS
+.SH COMMANDS
 .TP
-.B \-\-status
+.B status
 Print whether the AC adapter is online, the profile applied last, your choice
 ("override") and the requested profile if any, the cpufreq driver and governor, and the live CPU and RAPL values.
 .B epp: n/a
@@ -92,17 +85,16 @@ controls then. With an NVIDIA GPU, a last line shows its current core and
 memory clocks, or
 .B suspended
 when runtime power management has it off; it is not woken to ask. Needs no
-privileges. This is the
-default.
+privileges. This is the default.
 .TP
-.B \-\-list
+.B list
 Print the profile names, one per line, for completion and scripts.
 .TP
-.B \-\-auto
+.B auto
 Apply the first that fits, as described above. It changes no choice or request;
 it only drops saved ones that the configuration no longer allows.
 .TP
-.BI \-\-profile " NAME"
+.BI set " NAME"
 Choose NAME for the current power source. This includes the
 .B on_battery
 and
@@ -111,20 +103,37 @@ profiles. Each source keeps its own choice. A profile limited by
 .B only
 to the other power source is refused.
 .TP
-.B \-\-reset
+.B reset
 Forget your choice for the current power source.
 .TP
-.BI \-\-request " NAME"
-For hooks, such as on plugging in a monitor: ask for NAME. Your choice wins
+.BI request " NAME"
+For hooks, such as a game starting: ask for NAME. Your choice wins
 over it. A request that does not fit the power source is kept and applies when
 one it fits returns. There is one request; a new one replaces it.
 .TP
-.BI \-\-release " NAME"
+.BI release " NAME"
 Withdraw the request if it is NAME. Choices are not touched.
 .TP
+.B watch
+Set the display refresh rate of each profile as it is applied; see
+.BR WATCH .
+
+.PP
+.BR auto ,
+.BR set ,
+.BR reset ,
+.B request
+and
+.B release
+need root unless
 .B \-\-dry\-run
-With any action that applies a profile, print what would be done and change
-nothing. Needs no privileges.
+is given.
+
+.SH OPTIONS
+Options may come before or after the command.
+.TP
+.B \-\-dry\-run
+Print what would be done and change nothing. Needs no privileges.
 .TP
 .BI \-\-config " FILE"
 Read FILE instead of
@@ -134,10 +143,89 @@ Read FILE instead of
 Log what is being done to standard error.
 .TP
 .B \-\-version
-Print version and exit.
+Print the version, and whether the X11 backend of
+.B watch
+was built, and exit.
 .TP
 .B \-\-help
 Print a usage summary and exit.
+
+.SH WATCH
+.B powerprofile watch
+follows the profile recorded in
+.IR /run/powerprofile\-last
+and sets the refresh rate from that profile's
+.B refresh
+setting, or from
+.BR [default] 's
+if the profile has none. Start it once from your session's autostart. It
+needs no privileges and no output name: it finds the internal panel by
+itself, the first connected output named
+.BR eDP* ,
+.B LVDS*
+or
+.BR DSI* .
+The rate is chosen among the modes the panel has at its current resolution:
+.B max
+picks the highest, a number picks the closest.
+
+.PP
+It waits with inotify and uses no CPU between profile changes. The rate is
+set at startup and when the profile name changes, never when the same
+profile is applied again, so a rate you set by hand stays. It exits when the
+session does.
+
+.PP
+How the rate is set:
+.TP
+.B \-\-exec \fIcommand\fR
+if given: runs
+.I command rate
+.RI [ output ],
+where
+.I rate
+is
+.B max
+or a number of Hz, and waits for it. The command is found in
+.BR PATH ;
+a non-zero exit status is reported.
+.TP
+.B Wayland
+if
+.B WAYLAND_DISPLAY
+is set: runs the helper
+.IR @LIBEXECDIR@/powerprofile/refresh\-wlr ,
+which needs
+.BR wlr\-randr (1)
+and
+.BR jq (1)
+and a compositor with the wlr\-output\-management protocol, such as
+Hyprland, sway, river or dwl. A client that sets a mode for the panel itself,
+such as kanshi with a
+.B mode
+line for it, can keep the change from taking effect. A compositor that
+applies its own monitor rules again on hotplug or reload resets the rate;
+run
+.B powerprofile watch \-\-once
+after those.
+.TP
+.B X11
+if
+.B DISPLAY
+is set, through XRandR. This backend is optional at build time;
+.B \-\-version
+says whether it is there.
+.PP
+Options:
+.TP
+.B \-\-once
+Set the rate of the current profile once and exit.
+.TP
+.BI \-\-output " NAME"
+Use this output instead of the internal panel.
+.TP
+.BI \-\-exec " COMMAND"
+As above.
 
 .SH BEHAVIOUR
 Brightness is applied only when the profile changes, so applying the same
@@ -175,7 +263,7 @@ opening it would wake it. The driver keeps a lock only while the GPU stays
 initialized: one applied at boot, before anything uses the GPU, can be gone
 by the time the desktop starts, and a GPU that suspends and wakes again
 comes back unlocked. Running
-.B powerprofile \-\-auto
+.B powerprofile auto
 from the session's autostart applies the locks once the GPU is in use.
 A lock the GPU refuses is reported and skipped; going back to
 .B auto
@@ -216,20 +304,20 @@ The firmware RAPL limits captured this boot.
 
 .SH EXAMPLES
 .PP
-Apply the on_battery or on_ac profile, as the systemd unit and the udev rule do:
+Apply the profile that fits, as the systemd unit and the udev rule do:
 .PP
 .RS
 .nf
-sudo powerprofile \-\-auto
+sudo powerprofile auto
 .fi
 .RE
 .PP
-Switch to the gaming profile, then back:
+Choose the gaming profile, then go back to automatic:
 .PP
 .RS
 .nf
-sudo powerprofile \-\-profile gaming
-sudo powerprofile \-\-auto
+sudo powerprofile set gaming
+sudo powerprofile reset
 .fi
 .RE
 .PP
@@ -237,11 +325,20 @@ See what a profile would do without doing it:
 .PP
 .RS
 .nf
-powerprofile \-\-dry\-run \-\-profile saver
+powerprofile \-\-dry\-run set saver
+.fi
+.RE
+.PP
+Follow the profiles in a session, from its autostart:
+.PP
+.RS
+.nf
+powerprofile watch &
 .fi
 .RE
 
 .SH SEE ALSO
 .BR powerprofile.conf (5),
-.BR powerprofile\-x (1),
-.BR msiecctl (1)
+.BR msiecctl (1),
+.BR wlr\-randr (1),
+.BR xrandr (1)

@@ -1,0 +1,30 @@
+#!/bin/sh
+# Sets the refresh rate of the internal panel, or of OUTPUT, through
+# wlr-randr: "max" or Hz, the closest mode at its current resolution.
+# Run by `powerprofile watch` on Wayland.
+set -e
+
+want=$1 output=${2:-}
+case $want in
+max) ;;
+''|*[!0-9.]*) echo "refresh-wlr: bad refresh \"$want\"" >&2; exit 1 ;;
+esac
+
+for c in wlr-randr jq; do
+	command -v "$c" >/dev/null || { echo "refresh-wlr: needs $c" >&2; exit 1; }
+done
+
+sel=$(wlr-randr --json | jq -r --arg want "$want" --arg out "$output" '
+	[.[] | select(.enabled)
+	     | select(if $out != "" then .name == $out
+	              else .name | test("^(eDP|LVDS|DSI)") end)][0] as $o
+	| select($o)
+	| first($o.modes[] | select(.current)) as $cur
+	| [$o.modes[] | select(.width == $cur.width and .height == $cur.height)] as $m
+	| (if $want == "max" then $m | max_by(.refresh)
+	   else $m | min_by(.refresh - ($want | tonumber) | fabs) end) as $best
+	| select(($best.refresh - $cur.refresh) | fabs > 0.5)
+	| "\($o.name) \($best.width)x\($best.height)@\($best.refresh)"')
+
+[ -n "$sel" ] || exit 0
+wlr-randr --output "${sel% *}" --mode "${sel#* }"

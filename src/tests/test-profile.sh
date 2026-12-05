@@ -220,8 +220,8 @@ conf=$root/powerprofile.conf
 $CC ${CFLAGS:--O0} -DVERSION='"test"' -DSYSFS="\"$S\"" -DRUNDIR="\"$root/run\"" \
 	-DREQUIRE_ROOT=0 -DEC_PLATFORM_DIR="\"$ec\"" \
 	-DEC_SUPPLY_DIR="\"$S/class/power_supply\"" -DNVML_LIB="\"$root/libnvidia-ml.so.1\"" \
-	-I"$src" -o "$root/powerprofile" "$src/powerprofile.c" "$src/ec.c" "$src/gpu.c" \
-	"$src/ini.c" "$src/utils.c" -ldl \
+	-I"$src" -o "$root/powerprofile" "$src/powerprofile.c" "$src/watch.c" "$src/x11.c" \
+	"$src/ec.c" "$src/gpu.c" "$src/ini.c" "$src/utils.c" -ldl \
 	|| { ok "FAIL  " "build"; exit 1; }
 
 pp() {
@@ -267,7 +267,7 @@ override() {
 
 # --- battery, then a manual override on battery ---
 battery
-pp --auto >/dev/null 2>&1
+pp auto >/dev/null 2>&1
 expect "auto on battery applies bat" \
 	"epp=power no_turbo=1 max_perf=100 aspm=powersupersave PL1=20000000 PL2=35000000 bright=38400 | last=bat override=-" "$(state)"
 expect "bat sets the EC attributes" \
@@ -276,7 +276,7 @@ expect "bat runs its run= command" "bat" "$(val "$root/run.log")"
 expect "bat sets the governor from [default] and its own epb" "gov=schedutil epb=balance-power" "$(cpustate)"
 
 : > "$root/nmcli.log"
-pp --profile saver >/dev/null 2>&1
+pp set saver >/dev/null 2>&1
 expect "saver applies on battery" \
 	"epp=power no_turbo=1 max_perf=50 aspm=powersupersave PL1=10000000 PL2=15000000 bright=19200 | last=saver override=saver" "$(state)"
 expect "saver takes the governor from [default]" "gov=schedutil epb=power" "$(cpustate)"
@@ -284,17 +284,17 @@ expect "saver turns super_battery on and takes the rest from [default]" \
 	"shift=eco fan=auto boost=off super=on kbd=2 charge_end=100" "$(ecstate)"
 
 echo 77777 > "$S/class/backlight/intel_backlight/brightness"
-pp --auto >/dev/null 2>&1
+pp auto >/dev/null 2>&1
 expect "auto keeps saver, and leaves a dimmed screen alone" \
 	"77777" "$(val "$S/class/backlight/intel_backlight/brightness")"
 expect "auto on battery keeps the override" "saver" "$(override)"
 
-pp --profile gaming >/dev/null 2>&1
+pp set gaming >/dev/null 2>&1
 expect "gaming is refused on battery" "1" "$?"
 
 # --- plug in ---
 plug
-pp --auto >/dev/null 2>&1
+pp auto >/dev/null 2>&1
 expect "plugging in restores firmware RAPL limits and applies ac" \
 	"epp=balance_performance no_turbo=0 max_perf=100 aspm=default PL1=45000000 PL2=109000000 bright=76800 | last=ac override=-" "$(state)"
 expect "ac inherits the governor and epb from [default]" "gov=schedutil epb=normal" "$(cpustate)"
@@ -302,7 +302,7 @@ expect "ac inherits [default], so super_battery is off again" \
 	"shift=comfort fan=auto boost=off super=off kbd=2 charge_end=80" "$(ecstate)"
 
 : > "$root/systemctl.log"
-pp --profile gaming >/dev/null 2>&1
+pp set gaming >/dev/null 2>&1
 expect "gaming applies on AC, brightness untouched" \
 	"epp=performance no_turbo=0 max_perf=100 aspm=default PL1=45000000 PL2=109000000 bright=76800 | last=gaming override=gaming" "$(state)"
 expect "gaming sets the performance governor and epb" "gov=performance epb=performance" "$(cpustate)"
@@ -310,20 +310,20 @@ expect "gaming sets turbo shift mode and cooler boost" \
 	"shift=turbo fan=advanced boost=on super=off kbd=2 charge_end=80" "$(ecstate)"
 expect "gaming starts nvidia-powerd" "start --no-block nvidia-powerd" "$(val "$root/systemctl.log")"
 
-pp --auto >/dev/null 2>&1
+pp auto >/dev/null 2>&1
 expect "auto on AC keeps gaming" "gaming" "$(val "$root/run/powerprofile-last")"
 
 # --- unplug ---
 battery
-pp --auto >/dev/null 2>&1
+pp auto >/dev/null 2>&1
 expect "unplugging restores the battery override" \
 	"epp=power no_turbo=1 max_perf=50 aspm=powersupersave PL1=10000000 PL2=15000000 bright=19200 | last=saver override=saver" "$(state)"
 
 plug
-pp --auto >/dev/null 2>&1
+pp auto >/dev/null 2>&1
 expect "replugging restores gaming" "gaming" "$(val "$root/run/powerprofile-last")"
 battery
-pp --profile bat >/dev/null 2>&1
+pp set bat >/dev/null 2>&1
 expect "choosing bat on battery keeps the AC choice" "bat gaming" \
 	"$(val "$root/run/powerprofile-override-bat") $(val "$root/run/powerprofile-override-ac")"
 
@@ -333,7 +333,7 @@ expect "leaving gaming turns cooler_boost off; charge_end, named by no default, 
 
 # --- Wi-Fi: iw for the running device, NetworkManager for the next connection ---
 : > "$root/nmcli.log"; : > "$root/iw.log"
-pp --profile bat >/dev/null 2>&1
+pp set bat >/dev/null 2>&1
 expect "wifi on: iw runs on every wireless interface, none is named in the config" \
 "dev wlan0 set power_save on
 dev wlan1 set power_save on" "$(sort "$root/iw.log")"
@@ -343,7 +343,7 @@ connection modify --temporary uuid 22222222-2222-2222-2222-222222222222 802-11-w
 expect "wifi: nothing asks NetworkManager to reapply a running device" "0" "$(grep -c reapply "$root/nmcli.log")"
 
 plug; : > "$root/nmcli.log"; : > "$root/iw.log"
-pp --profile ac >/dev/null 2>&1
+pp set ac >/dev/null 2>&1
 expect "wifi off: iw turns power saving off" \
 "dev wlan0 set power_save off
 dev wlan1 set power_save off" "$(sort "$root/iw.log")"
@@ -354,7 +354,7 @@ battery
 
 # without NetworkManager only the running device changes, and that is not an error
 mv "$root/bin/nmcli" "$root/bin/nmcli.off"; : > "$root/iw.log"
-pp --profile bat >/dev/null 2>&1
+pp set bat >/dev/null 2>&1
 expect "wifi: works without NetworkManager" "2" "$(wc -l < "$root/iw.log" | tr -d ' ')"
 mv "$root/bin/nmcli.off" "$root/bin/nmcli"
 
@@ -365,17 +365,17 @@ for c in 0 1; do
 done
 echo intel_cpufreq > "$S/devices/system/cpu/cpu0/cpufreq/scaling_driver"
 echo passive > "$S/devices/system/cpu/intel_pstate/status"
-out=$(pp --dry-run --profile bat 2>&1)
+out=$(pp --dry-run set bat 2>&1)
 case $out in
 *"epp needs HWP (Intel Speed Shift), which is not active here (cpufreq driver: intel_cpufreq)"*)
 	ok "ok    " "a missing EPP is reported with the reason and the cpufreq driver" ;;
 *) ok "FAIL  " "missing EPP not reported: $out"; failures=$((failures + 1)) ;;
 esac
-out=$(pp --status 2>&1)
+out=$(pp status 2>&1)
 case $out in
 *"cpufreq: intel_cpufreq  intel_pstate: passive  governor: schedutil"*"epp: n/a  epb: "*)
-	ok "ok    " "--status shows the driver, the governor and epp n/a" ;;
-*) ok "FAIL  " "--status output: $out"; failures=$((failures + 1)) ;;
+	ok "ok    " "status shows the driver, the governor and epp n/a" ;;
+*) ok "FAIL  " "status output: $out"; failures=$((failures + 1)) ;;
 esac
 for c in 0 1; do
 	mv "$root/hold/epp$c" "$S/devices/system/cpu/cpu$c/cpufreq/energy_performance_preference"
@@ -383,7 +383,7 @@ done
 for c in 0 1; do
 	mv "$S/devices/system/cpu/cpu$c/power/energy_perf_bias" "$root/hold/epb$c"
 done
-out=$(pp --dry-run --profile bat 2>&1)
+out=$(pp --dry-run set bat 2>&1)
 case $out in
 *"epb is not available on this CPU"*) ok "ok    " "a missing EPB is reported" ;;
 *) ok "FAIL  " "missing EPB not reported: $out"; failures=$((failures + 1)) ;;
@@ -396,14 +396,14 @@ echo active > "$S/devices/system/cpu/intel_pstate/status"
 
 # --- dry run ---
 before=$(state)
-out=$(pp --dry-run --profile saver 2>&1)
+out=$(pp --dry-run set saver 2>&1)
 expect "--dry-run changes nothing" "$before" "$(state)"
 case $out in
 *'would write "1" to'*no_turbo*'would set shift_mode to "eco"'*) ok "ok    " "--dry-run says what it would do" ;;
 *) ok "FAIL  " "--dry-run output: $out"; failures=$((failures + 1)) ;;
 esac
 : > "$root/nmcli.log"; : > "$root/iw.log"
-out=$(pp --dry-run --profile bat 2>&1)
+out=$(pp --dry-run set bat 2>&1)
 case $out in
 *"would run: iw dev wlan0 set power_save on"*"would run: nmcli connection modify --temporary uuid 2222"*)
 	ok "ok    " "--dry-run shows the iw and nmcli commands" ;;
@@ -419,63 +419,63 @@ now() { val "$root/run/powerprofile-last"; }
 run() { pp "$@" >/dev/null 2>&1; }
 
 plug
-run --profile gaming; run --request saver; run --request gaming; run --request ac
+run set gaming; run request saver; run request gaming; run request ac
 expect "a request does not replace the user's choice" "gaming ac" "$(now) $(req)"
-run --reset
-expect "--reset lets the request through" "ac - ac" "$(now) $(override) $(req)"
-run --release ac
+run reset
+expect "reset lets the request through" "ac - ac" "$(now) $(override) $(req)"
+run release ac
 expect "releasing the request leaves the default" "ac -" "$(now) $(req)"
 
-run --request gaming
+run request gaming
 expect "a request replaces the default" "gaming -" "$(now) $(override)"
-run --profile ac
+run set ac
 expect "choosing the default beats a request" "ac ac gaming" "$(now) $(override) $(req)"
-run --release gaming
+run release gaming
 expect "releasing a request keeps the choice" "ac ac -" "$(now) $(override) $(req)"
-run --reset
+run reset
 
-battery; run --auto
-run --request gaming
+battery; run auto
+run request gaming
 expect "a request that does not fit is accepted" "0" "$?"
 expect "...and kept while the default applies" "bat gaming" "$(now) $(req)"
-plug; run --auto
+plug; run auto
 expect "...until charger power lets it apply" "gaming" "$(now)"
-battery; run --auto
-run --profile saver
-plug; run --auto
+battery; run auto
+run set saver
+plug; run auto
 expect "a battery choice does not hide the request on AC" "gaming" "$(now)"
-battery; run --auto
+battery; run auto
 expect "...and returns on battery" "saver" "$(now)"
-run --release gaming
+run release gaming
 expect "release works while the request does not fit" "saver -" "$(now) $(req)"
 
-plug; run --request gaming
-run --release saver
+plug; run request gaming
+run release saver
 expect "releasing another name changes nothing" "gaming" "$(req)"
-run --dry-run --release gaming
-run --dry-run --profile saver
-run --dry-run --reset
+run --dry-run release gaming
+run --dry-run set saver
+run --dry-run reset
 expect "--dry-run changes no saved state" "gaming" "$(req)"
-case $(pp --dry-run --release gaming 2>&1) in
-*cooler_boost*) ok "ok    " "--dry-run --release says what would apply" ;;
-*) ok "FAIL  " "--dry-run --release printed nothing useful"; failures=$((failures + 1)) ;;
+case $(pp --dry-run release gaming 2>&1) in
+*cooler_boost*) ok "ok    " "--dry-run release says what would apply" ;;
+*) ok "FAIL  " "--dry-run release printed nothing useful"; failures=$((failures + 1)) ;;
 esac
 echo removed-profile > "$root/run/powerprofile-request"
-run --auto
+run auto
 expect "a request the config no longer has is dropped" "ac -" "$(now) $(req)"
-run --request nosuch
+run request nosuch
 expect "requesting an unknown profile is refused" "1" "$?"
-run --request gaming
-case $(pp --status 2>/dev/null) in
+run request gaming
+case $(pp status 2>/dev/null) in
 *"override: none"*"
-request: gaming"*) ok "ok    " "--status shows the request on its own line" ;;
-*) ok "FAIL  " "--status request line"; failures=$((failures + 1)) ;;
+request: gaming"*) ok "ok    " "status shows the request on its own line" ;;
+*) ok "FAIL  " "status request line"; failures=$((failures + 1)) ;;
 esac
-run --release gaming
+run release gaming
 
 # --- NVIDIA clock locks, through NVML ---
 plug; : > "$root/nvml.log"
-pp --profile gaming >/dev/null 2>&1
+pp set gaming >/dev/null 2>&1
 expect "gaming locks both clocks, max read from the GPU" \
 "init
 lock core 800 2100
@@ -483,7 +483,7 @@ lock mem 6001 7001
 shutdown" "$(val "$root/nvml.log")"
 
 : > "$root/nvml.log"
-pp --profile ac >/dev/null 2>&1
+pp set ac >/dev/null 2>&1
 expect "a profile that inherits auto from [default] unlocks them" \
 "init
 unlock core
@@ -491,35 +491,35 @@ unlock mem
 shutdown" "$(val "$root/nvml.log")"
 
 echo disconnected > "$hdmi"; : > "$root/nvml.log"
-pp --profile gaming >/dev/null 2>&1
+pp set gaming >/dev/null 2>&1
 expect "without a display, clocks are released, not locked" "0 2" \
 	"$(grep -c '^lock' "$root/nvml.log") $(grep -c '^unlock' "$root/nvml.log")"
 printf '[bat]\nepp = power\n[ac]\ngpu_clock = 900\nclocks_without_display = on\n' > "$root/nodisp.conf"
 : > "$root/nvml.log"
-"$root/powerprofile" --config "$root/nodisp.conf" --profile ac >/dev/null 2>&1
+"$root/powerprofile" --config "$root/nodisp.conf" set ac >/dev/null 2>&1
 expect "clocks_without_display = on locks anyway" "lock core 900 900" "$(grep '^lock' "$root/nvml.log")"
 echo connected > "$hdmi"
 
 echo suspended > "$nv/power/runtime_status"; : > "$root/nvml.log"
-out=$(pp --profile gaming 2>&1)
+out=$(pp set gaming 2>&1)
 expect "a suspended GPU is not woken: NVML is never opened" "" "$(val "$root/nvml.log" | grep -v '^-$')"
 expect "...and that is not a warning" "" "$out"
-out=$(pp --status 2>&1)
+out=$(pp status 2>&1)
 case $out in
-*"nvidia: 0000:01:00.0 suspended"*) ok "ok    " "--status says the GPU is suspended" ;;
-*) ok "FAIL  " "--status suspended: $out"; failures=$((failures + 1)) ;;
+*"nvidia: 0000:01:00.0 suspended"*) ok "ok    " "status says the GPU is suspended" ;;
+*) ok "FAIL  " "status suspended: $out"; failures=$((failures + 1)) ;;
 esac
 expect "...without opening it" "" "$(val "$root/nvml.log" | grep -v '^-$')"
 echo active > "$nv/power/runtime_status"
 
-out=$(pp --status 2>&1)
+out=$(pp status 2>&1)
 case $out in
-*"nvidia: 0000:01:00.0  core: 810 MHz  mem: 7001 MHz"*) ok "ok    " "--status shows the live clocks" ;;
-*) ok "FAIL  " "--status clocks: $out"; failures=$((failures + 1)) ;;
+*"nvidia: 0000:01:00.0  core: 810 MHz  mem: 7001 MHz"*) ok "ok    " "status shows the live clocks" ;;
+*) ok "FAIL  " "status clocks: $out"; failures=$((failures + 1)) ;;
 esac
 
 : > "$root/nvml.log"
-out=$(NVML_NOMEM=1 pp --profile gaming 2>&1)
+out=$(NVML_NOMEM=1 pp set gaming 2>&1)
 case $out in
 *"this GPU or driver cannot lock the memory clock"*) ok "ok    " "a memory lock the GPU refuses is reported" ;;
 *) ok "FAIL  " "memory lock refusal: $out"; failures=$((failures + 1)) ;;
@@ -527,7 +527,7 @@ esac
 expect "...and the core is still locked" "1" "$(grep -c 'lock core 800 2100' "$root/nvml.log")"
 
 : > "$root/nvml.log"
-out=$(pp --dry-run --profile gaming 2>&1)
+out=$(pp --dry-run set gaming 2>&1)
 case $out in
 *"would lock gpu_clock to 800-max MHz"*"would lock mem_clock to 6001-max MHz"*)
 	ok "ok    " "--dry-run says which clocks it would lock" ;;
@@ -536,7 +536,7 @@ esac
 expect "--dry-run does not open NVML" "" "$(val "$root/nvml.log" | grep -v '^-$')"
 
 printf '[bat]\nepp = power\n[ac]\ngpu_clock = 3000-max\n' > "$root/gpu.conf"
-out=$("$root/powerprofile" --config "$root/gpu.conf" --profile ac 2>&1)
+out=$("$root/powerprofile" --config "$root/gpu.conf" set ac 2>&1)
 case $out in
 *"gpu_clock: 3000 MHz is above the highest this GPU supports, 2100 MHz"*)
 	ok "ok    " "a floor above the GPU's highest clock is refused" ;;
@@ -545,38 +545,38 @@ esac
 
 printf '[bat]\nepp = power\n[ac]\ngpu_clock = 900\nmem_clock = 810-1000\n' > "$root/gpu.conf"
 : > "$root/nvml.log"
-"$root/powerprofile" --config "$root/gpu.conf" --profile ac >/dev/null 2>&1
+"$root/powerprofile" --config "$root/gpu.conf" set ac >/dev/null 2>&1
 expect "a single clock fixes it, a range is taken as given" \
 "lock core 900 900
 lock mem 810 1000" "$(grep '^lock' "$root/nvml.log")"
 
 mv "$root/libnvidia-ml.so.1" "$root/libnvidia-ml.so.1.off"
-out=$(pp --profile gaming 2>&1)
+out=$(pp set gaming 2>&1)
 case $out in
 *"cannot load NVML"*) ok "ok    " "a lock without NVML is reported" ;;
 *) ok "FAIL  " "missing NVML: $out"; failures=$((failures + 1)) ;;
 esac
-out=$(pp --profile ac 2>&1)
+out=$(pp set ac 2>&1)
 expect "unlocking without NVML is not an error: there is nothing to undo" "" "$out"
 mv "$root/libnvidia-ml.so.1.off" "$root/libnvidia-ml.so.1"
 
 echo 0x8086 > "$nv/vendor"
-out=$(pp --profile gaming 2>&1)
+out=$(pp set gaming 2>&1)
 case $out in
 *"no NVIDIA GPU found"*) ok "ok    " "a lock with no NVIDIA GPU is reported" ;;
 *) ok "FAIL  " "no NVIDIA GPU: $out"; failures=$((failures + 1)) ;;
 esac
-out=$(pp --profile ac 2>&1)
+out=$(pp set ac 2>&1)
 expect "unlocking with no NVIDIA GPU is silent" "" "$out"
 echo 0x10de > "$nv/vendor"
 battery
 
 # --- listing ---
-expect "--list prints the profile names" "bat ac gaming saver" "$(pp --list | tr '\n' ' ' | sed 's/ $//')"
-pp --status >/dev/null 2>&1
-expect "--status runs" "0" "$?"
+expect "list prints the profile names" "bat ac gaming saver" "$(pp list | tr '\n' ' ' | sed 's/ $//')"
+pp status >/dev/null 2>&1
+expect "status runs" "0" "$?"
 
-# --- on_battery and on_ac name the profiles --auto applies ---
+# --- on_battery and on_ac name the profiles `auto` applies ---
 {
 	printf 'on_battery = battery\non_ac = balanced\n'
 	sed -e 's/^\[bat\]/[battery]/' -e 's/^\[ac\]/[balanced]/' "$conf"
@@ -592,55 +592,55 @@ applied() {
 }
 
 expect "the base profiles can have any name" "battery balanced gaming saver" \
-	"$(named --list | tr '\n' ' ' | sed 's/ $//')"
+	"$(named list | tr '\n' ' ' | sed 's/ $//')"
 
 battery
-named --profile saver >/dev/null 2>&1
+named set saver >/dev/null 2>&1
 expect "a manual override still works with renamed base profiles" \
 	"last=saver override=saver" "$(applied)"
-named --auto >/dev/null 2>&1
+named auto >/dev/null 2>&1
 expect "auto keeps the override" "last=saver override=saver" "$(applied)"
-named --profile battery >/dev/null 2>&1
+named set battery >/dev/null 2>&1
 expect "choosing the on_battery profile is a choice too" \
 	"last=battery override=battery" "$(applied)"
-named --reset >/dev/null 2>&1
+named reset >/dev/null 2>&1
 
 plug
-named --auto >/dev/null 2>&1
+named auto >/dev/null 2>&1
 expect "auto on AC applies the on_ac profile" "last=balanced override=-" "$(applied)"
-named --profile gaming >/dev/null 2>&1
+named set gaming >/dev/null 2>&1
 expect "gaming is an override on AC" "last=gaming override=gaming" "$(applied)"
-named --profile balanced >/dev/null 2>&1
+named set balanced >/dev/null 2>&1
 expect "choosing the on_ac profile replaces it" \
 	"last=balanced override=balanced" "$(applied)"
-named --reset >/dev/null 2>&1
-expect "--reset returns to the default" "last=balanced override=-" "$(applied)"
+named reset >/dev/null 2>&1
+expect "reset returns to the default" "last=balanced override=-" "$(applied)"
 
 battery
-named --auto >/dev/null 2>&1
+named auto >/dev/null 2>&1
 expect "auto on battery applies the on_battery profile" \
 	"last=battery override=-" "$(applied)"
-named --profile bat >/dev/null 2>&1
+named set bat >/dev/null 2>&1
 expect "the default names are gone once the keys rename them" "1" "$?"
 
 printf 'on_battery = nope\n[bat]\nepp = power\n[ac]\nepp = power\n' > "$root/bad.conf"
-out=$("$root/powerprofile" --config "$root/bad.conf" --list 2>&1)
+out=$("$root/powerprofile" --config "$root/bad.conf" list 2>&1)
 expect "config error: on_battery names no profile" "1" "$?"
 case $out in
 *'on_battery is "nope"'*) ok "ok    " "...and the message names the key" ;;
 *) ok "FAIL  " "on_battery message: $out"; failures=$((failures + 1)) ;;
 esac
 printf 'on_ac = nope\n[bat]\nepp = power\n[ac]\nepp = power\n' > "$root/bad.conf"
-"$root/powerprofile" --config "$root/bad.conf" --list >/dev/null 2>&1
+"$root/powerprofile" --config "$root/bad.conf" list >/dev/null 2>&1
 expect "config error: on_ac names no profile" "1" "$?"
 printf 'on_ac = default\n[default]\nepp = power\n[bat]\nepp = power\n[ac]\nepp = power\n' > "$root/bad.conf"
-"$root/powerprofile" --config "$root/bad.conf" --list >/dev/null 2>&1
+"$root/powerprofile" --config "$root/bad.conf" list >/dev/null 2>&1
 expect "config error: [default] is not a profile on_ac can name" "1" "$?"
 
 # --- config errors ---
 bad() { # WHAT SNIPPET
 	printf '[bat]\nepp = power\n[ac]\nepp = power\n%s\n' "$2" > "$root/bad.conf"
-	"$root/powerprofile" --config "$root/bad.conf" --list >/dev/null 2>&1
+	"$root/powerprofile" --config "$root/bad.conf" list >/dev/null 2>&1
 	expect "config error: $1" "1" "$?"
 }
 bad "bad epp word" "[x]
@@ -673,23 +673,23 @@ bad "[default] twice" "[default]
 bad "bad value in [default]" "[default]
 turbo = maybe"
 printf '[bat]\nepp = power\n' > "$root/bad.conf"
-"$root/powerprofile" --config "$root/bad.conf" --list >/dev/null 2>&1
+"$root/powerprofile" --config "$root/bad.conf" list >/dev/null 2>&1
 expect "config error: missing [ac]" "1" "$?"
 printf '[bat]\nepp = power\nbogus = 1\n[ac]\nepp = power\n' > "$root/bad.conf"
-"$root/powerprofile" --config "$root/bad.conf" --list >/dev/null 2>&1
+"$root/powerprofile" --config "$root/bad.conf" list >/dev/null 2>&1
 expect "an unknown key only warns" "0" "$?"
 
 # --- values only the firmware can judge are refused when applied, not written ---
 printf '[bat]\nshift_mode = ludicrous\nfan_mode = basic\n[ac]\nepp = power\n' > "$root/bad.conf"
 before=$(val "$ec/shift_mode")
-"$root/powerprofile" --config "$root/bad.conf" --profile bat >/dev/null 2>&1
+"$root/powerprofile" --config "$root/bad.conf" set bat >/dev/null 2>&1
 expect "an EC value the firmware rejects is not written" "$before" "$(val "$ec/shift_mode")"
 expect "...and the next attribute still is" "basic" "$(val "$ec/fan_mode")"
 
 # --- a governor this driver does not offer is refused, not written ---
 printf '[bat]\ngovernor = ludicrous\n[ac]\nepp = power\n' > "$root/bad.conf"
 before=$(val "$S/devices/system/cpu/cpu1/cpufreq/scaling_governor")
-out=$("$root/powerprofile" --config "$root/bad.conf" --profile bat 2>&1)
+out=$("$root/powerprofile" --config "$root/bad.conf" set bat 2>&1)
 expect "an unavailable governor is not written" "$before" "$(val "$S/devices/system/cpu/cpu1/cpufreq/scaling_governor")"
 case $out in
 *'governor "ludicrous" is not available'*"supported: performance powersave schedutil"*)
@@ -701,19 +701,67 @@ esac
 if [ "$(id -u)" = 0 ]; then
 	cp "$conf" "$root/open.conf"
 	chmod 666 "$root/open.conf"
-	"$root/powerprofile" --config "$root/open.conf" --list >/dev/null 2>&1
+	"$root/powerprofile" --config "$root/open.conf" list >/dev/null 2>&1
 	expect "a world-writable config is refused as root" "1" "$?"
 fi
 
 # --- options ---
-"$root/powerprofile" --profile >/dev/null 2>&1
-expect "--profile needs a name" "1" "$?"
-"$root/powerprofile" --auto --list >/dev/null 2>&1
-expect "only one action at a time" "1" "$?"
-"$root/powerprofile" --profile nope --config "$conf" >/dev/null 2>&1
+"$root/powerprofile" set >/dev/null 2>&1
+expect "set needs a name" "1" "$?"
+"$root/powerprofile" auto list >/dev/null 2>&1
+expect "one command at a time" "1" "$?"
+"$root/powerprofile" --profile gaming >/dev/null 2>&1
+expect "the old options are gone" "1" "$?"
+"$root/powerprofile" frobnicate >/dev/null 2>&1
+expect "an unknown command is refused" "1" "$?"
+"$root/powerprofile" auto --once >/dev/null 2>&1
+expect "--once is only for watch" "1" "$?"
+"$root/powerprofile" --verbose --config "$conf" list >/dev/null 2>&1
+expect "options can come before the command" "0" "$?"
+"$root/powerprofile" set nope --config "$conf" >/dev/null 2>&1
 expect "an unknown profile is refused" "1" "$?"
-"$root/powerprofile" --profile default --config "$conf" >/dev/null 2>&1
+"$root/powerprofile" set default --config "$conf" >/dev/null 2>&1
 expect "[default] is not a profile you can apply" "1" "$?"
+
+# --- watch: the refresh rate of the profile applied last ---
+printf '[default]\nrefresh = max\n[bat]\nrefresh = 60\n[ac]\nepp = power\n' > "$root/watch.conf"
+printf '#!/bin/sh\necho "$*" >> "%s/rates"\n' "$root" > "$root/bin/rate"
+chmod +x "$root/bin/rate"
+watch() {
+	: > "$root/rates"
+	env -u DISPLAY -u WAYLAND_DISPLAY "$root/powerprofile" --config "$root/watch.conf" watch "$@"
+}
+rates() { tr '\n' ',' < "$root/rates" | sed 's/,$//'; }
+
+echo bat > "$root/run/powerprofile-last"
+watch --once --exec "$root/bin/rate" >/dev/null 2>&1
+expect "watch --exec gets the profile's rate" "60" "$(rates)"
+echo ac > "$root/run/powerprofile-last"
+watch --once --exec "$root/bin/rate" --output DP-1 >/dev/null 2>&1
+expect "...or [default]'s, and the output" "max DP-1" "$(rates)"
+watch --once >/dev/null 2>&1
+expect "watch outside a session fails" "1" "$?"
+if ! "$root/powerprofile" --version | grep -q '(x11)'; then
+	env -u WAYLAND_DISPLAY DISPLAY=:9 "$root/powerprofile" --config "$root/watch.conf" \
+		watch --once >/dev/null 2>&1
+	expect "watch on X11 without X11 support fails" "1" "$?"
+fi
+out=$(env -u DISPLAY WAYLAND_DISPLAY=wayland-9 "$root/powerprofile" \
+	--config "$root/watch.conf" --dry-run watch --once 2>&1)
+expect "watch picks Wayland from WAYLAND_DISPLAY" "would set the refresh rate to max (wayland)" "$out"
+watch --once --exec "$root/nosuch" >/dev/null 2>&1
+expect "a missing command does not stop watch" "0" "$?"
+
+: > "$root/rates"
+env -u DISPLAY -u WAYLAND_DISPLAY "$root/powerprofile" --config "$root/watch.conf" \
+	watch --exec "$root/bin/rate" >/dev/null 2>&1 &
+wpid=$!
+sleep 1
+echo bat > "$root/run/powerprofile-last"; sleep 1
+echo bat > "$root/run/powerprofile-last"; sleep 1
+echo ac > "$root/run/powerprofile-last"; sleep 1
+kill "$wpid"; wait "$wpid" 2>/dev/null
+expect "watch follows profile changes, not rewrites" "max,60,max" "$(rates)"
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures test(s) failed"

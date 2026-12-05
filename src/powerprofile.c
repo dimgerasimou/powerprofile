@@ -8,8 +8,9 @@
  * nvidia-powerd, the NVIDIA GPU's clock locks (through NVML), and the screen
  * brightness.
  *
- * Runs as root and never talks to X: the refresh rate is applied by
- * powerprofile-x, which follows the profile name recorded in LAST_PATH.
+ * Applying runs as root and never touches the display: the refresh rate is
+ * set by `powerprofile watch` in the user's session, which follows the
+ * profile name recorded in LAST_PATH (watch.c).
  *
  * To understand everything, start reading main().
  */
@@ -36,6 +37,7 @@
 #include "gpu.h"
 #include "ini.h"
 #include "utils.h"
+#include "watch.h"
 
 #ifndef VERSION
 #define VERSION "unknown"
@@ -96,18 +98,15 @@ typedef enum {
 	RESET,
 	REQUEST,
 	RELEASE,
+	WATCH,
 } Action;
 
 enum {
-	OPT_STATUS = 1000,
-	OPT_LIST,
-	OPT_AUTO,
-	OPT_PROFILE,
-	OPT_RESET,
-	OPT_REQUEST,
-	OPT_RELEASE,
-	OPT_DRYRUN,
+	OPT_DRYRUN = 1000,
 	OPT_CONFIG,
+	OPT_ONCE,
+	OPT_OUTPUT,
+	OPT_EXEC,
 	OPT_VERBOSE,
 	OPT_VERSION,
 	OPT_HELP,
@@ -115,9 +114,27 @@ enum {
 
 typedef struct {
 	Action a;
-	const char *profile; /* --profile, --request or --release */
+	const char *profile; /* set, request or release */
 	const char *config;  /* --config */
+	const char *output;  /* watch --output */
+	const char *exec;    /* watch --exec */
+	int once;            /* watch --once */
 } Options;
+
+static const struct {
+	const char *name;
+	Action a;
+	int arg;
+} commands[] = {
+	{ "status",  STATUS,  0 },
+	{ "list",    LIST,    0 },
+	{ "auto",    AUTO,    0 },
+	{ "set",     PROFILE, 1 },
+	{ "reset",   RESET,   0 },
+	{ "request", REQUEST, 1 },
+	{ "release", RELEASE, 1 },
+	{ "watch",   WATCH,   0 },
+};
 
 typedef struct {
 	char name[32];
@@ -135,7 +152,7 @@ typedef struct {
 	char mem_clock[24];
 	char wifi_powersave[8];
 	char brightness[8];      /* % of max */
-	char refresh[16];        /* read by powerprofile-x, ignored here */
+	char refresh[16];        /* read by watch, ignored here */
 	char only[8];            /* "ac", "bat" or empty */
 	char run[256];           /* extra shell command, run as root */
 	char ec[NEC][32];        /* values for ec_keys, empty = leave alone */
@@ -194,7 +211,7 @@ static Profile defaults; /* the [default] section, inherited by every profile */
 static Profile *cur;     /* the section being read */
 static int nprof, have_defaults;
 static char backlight[64];
-/* The profiles --auto applies. The defaults are the names this program
+/* The profiles `auto` applies. The defaults are the names this program
  * always used, so a config that never mentions them keeps working. */
 static char on_battery[32] = "bat";
 static char on_ac[32]      = "ac";
@@ -653,7 +670,7 @@ save(const char *path, const char *val)
 	if ((f = fopen(path, "w"))) {
 		fputs(val, f);
 		fclose(f);
-		chmod(path, 0644); /* powerprofile-x reads it as a normal user */
+		chmod(path, 0644); /* watch reads it as a normal user */
 	}
 }
 
@@ -809,7 +826,7 @@ wr_glob(const char *pattern, const char *val)
  * epp only with HWP (Intel Speed Shift), which also makes intel_pstate
  * default to active mode; without it the driver is intel_cpufreq (passive),
  * where the governor and the older energy performance bias (epb) are what
- * there is. --status shows which one this machine has.
+ * there is. `status` shows which one this machine has.
  */
 static void
 apply_cpu(const Profile *p)
@@ -1188,8 +1205,8 @@ load_name(const char *path, char *buf, size_t bufsz)
 }
 
 /* Applies the first of these that fits the power source: the user's choice
- * for it (--profile, until --reset), the profile a hook asked for (--request,
- * until --release), the on_ac or on_battery profile.
+ * for it (set, until reset), the profile a hook asked for (request, until
+ * release), the on_ac or on_battery profile.
  */
 static int
 action_apply(const Options *o)
@@ -1260,49 +1277,55 @@ action_apply(const Options *o)
 static void
 usage(void)
 {
-	printf("usage: %s [options]\n%s", get_name(),
-	      "\tOptions:\n"
-	      "\t\t[--help][--version]\n"
-	      "\t\t[--status][--list][--auto][--reset]\n"
-	      "\t\t[--profile name][--request name][--release name]\n"
-	      "\t\t[--dry-run][--config file][--verbose]\n"
+	printf("usage: %s [options] [command]\n%s", get_name(),
 	      "\n"
-	      "--help              Print this message and exit\n"
-	      "--version           Print version and exit\n"
-	      "--status            Print the AC state and live values (default)\n"
-	      "--list              Print the profile names\n"
-	      "--auto              Apply your choice, else the requested profile, else\n"
-	      "                    the on_ac or on_battery one\n"
-	      "--profile NAME      Choose a profile for the current power source\n"
-	      "--reset             Forget your choice for the current power source\n"
-	      "--request NAME      For hooks: ask for a profile; your choice wins\n"
-	      "--release NAME      For hooks: withdraw the request, if it is NAME\n"
-	      "--dry-run           Print what would be done, change nothing\n"
-	      "--config FILE       Read FILE instead of " CONF_PATH "\n"
-	      "--verbose           Log what is being done to stderr\n"
+	      "Commands:\n"
+	      "  status          Print the AC state and live values (default)\n"
+	      "  list            Print the profile names\n"
+	      "  auto            Apply your choice, else the requested profile, else\n"
+	      "                  the on_ac or on_battery one\n"
+	      "  set NAME        Choose a profile for the current power source\n"
+	      "  reset           Forget your choice for the current power source\n"
+	      "  request NAME    For hooks: ask for a profile; your choice wins\n"
+	      "  release NAME    For hooks: withdraw the request, if it is NAME\n"
+	      "  watch           In your session: set the display refresh rate of\n"
+	      "                  each profile as it is applied\n"
 	      "\n"
-	      "All but --status and --list need root unless --dry-run is given.\n");
+	      "Options:\n"
+	      "  --dry-run       Print what would be done, change nothing\n"
+	      "  --config FILE   Read FILE instead of " CONF_PATH "\n"
+	      "  --verbose       Log what is being done to stderr\n"
+	      "  --version       Print version and exit\n"
+	      "  --help          Print this message and exit\n"
+	      "\n"
+	      "Watch options:\n"
+	      "  --once          Apply the current profile's rate once and exit\n"
+	      "  --output NAME   Use this output instead of the internal panel\n"
+	      "  --exec COMMAND  Run COMMAND RATE [OUTPUT] instead of using X11 or\n"
+	      "                  Wayland; RATE is \"max\" or Hz\n"
+	      "\n"
+	      "auto, set, reset, request and release need root unless --dry-run is given.\n");
 }
 
 static void
 options_parse(Options *o, int argc, char *argv[])
 {
-	int nactions = 0;
+	const char *cmd;
+	size_t i;
 
 	o->a = STATUS;
 	o->profile = NULL;
 	o->config = NULL;
+	o->output = NULL;
+	o->exec = NULL;
+	o->once = 0;
 
 	struct option longopts[] = {
-		{ "status",  no_argument,       0, OPT_STATUS  },
-		{ "list",    no_argument,       0, OPT_LIST    },
-		{ "auto",    no_argument,       0, OPT_AUTO    },
-		{ "profile", required_argument, 0, OPT_PROFILE },
-		{ "reset",   no_argument,       0, OPT_RESET   },
-		{ "request", required_argument, 0, OPT_REQUEST },
-		{ "release", required_argument, 0, OPT_RELEASE },
 		{ "dry-run", no_argument,       0, OPT_DRYRUN  },
 		{ "config",  required_argument, 0, OPT_CONFIG  },
+		{ "once",    no_argument,       0, OPT_ONCE    },
+		{ "output",  required_argument, 0, OPT_OUTPUT  },
+		{ "exec",    required_argument, 0, OPT_EXEC    },
 		{ "verbose", no_argument,       0, OPT_VERBOSE },
 		{ "version", no_argument,       0, OPT_VERSION },
 		{ "help",    no_argument,       0, OPT_HELP    },
@@ -1312,44 +1335,6 @@ options_parse(Options *o, int argc, char *argv[])
 	int opt;
 	while ((opt = getopt_long(argc, argv, "", longopts, NULL)) != -1) {
 		switch (opt) {
-		case OPT_STATUS:
-			nactions++;
-			o->a = STATUS;
-			break;
-
-		case OPT_LIST:
-			nactions++;
-			o->a = LIST;
-			break;
-
-		case OPT_AUTO:
-			nactions++;
-			o->a = AUTO;
-			break;
-
-		case OPT_PROFILE:
-			nactions++;
-			o->a = PROFILE;
-			o->profile = optarg;
-			break;
-
-		case OPT_RESET:
-			nactions++;
-			o->a = RESET;
-			break;
-
-		case OPT_REQUEST:
-			nactions++;
-			o->a = REQUEST;
-			o->profile = optarg;
-			break;
-
-		case OPT_RELEASE:
-			nactions++;
-			o->a = RELEASE;
-			o->profile = optarg;
-			break;
-
 		case OPT_DRYRUN:
 			dry = 1;
 			break;
@@ -1358,12 +1343,25 @@ options_parse(Options *o, int argc, char *argv[])
 			o->config = optarg;
 			break;
 
+		case OPT_ONCE:
+			o->once = 1;
+			break;
+
+		case OPT_OUTPUT:
+			o->output = optarg;
+			break;
+
+		case OPT_EXEC:
+			o->exec = optarg;
+			break;
+
 		case OPT_VERBOSE:
 			verbose = 1;
 			break;
 
 		case OPT_VERSION:
-			printf("%s %s\n", get_name(), VERSION);
+			printf("%s %s (%s)\n", get_name(), VERSION,
+			       watch_has_x11() ? "x11" : "no x11");
 			exit(0);
 
 		case OPT_HELP:
@@ -1375,11 +1373,27 @@ options_parse(Options *o, int argc, char *argv[])
 		}
 	}
 
+	if (optind < argc) {
+		cmd = argv[optind++];
+		for (i = 0; i < sizeof(commands) / sizeof(*commands); i++)
+			if (strcmp(cmd, commands[i].name) == 0)
+				break;
+		if (i == sizeof(commands) / sizeof(*commands))
+			argerr("unknown command \"%s\"", cmd);
+
+		o->a = commands[i].a;
+		if (commands[i].arg) {
+			if (optind >= argc)
+				argerr("%s needs a profile name", cmd);
+			o->profile = argv[optind++];
+		}
+	}
+
 	if (optind < argc)
 		argerr("unexpected argument \"%s\"", argv[optind]);
 
-	if (nactions > 1)
-		argerr("only one action at a time");
+	if (o->a != WATCH && (o->once || o->output || o->exec))
+		argerr("--once, --output and --exec are for watch");
 }
 
 int
@@ -1393,6 +1407,9 @@ main(int argc, char *argv[])
 
 	if (o.a == STATUS)
 		return action_status();
+
+	if (o.a == WATCH)
+		return watch(o.config ? o.config : CONF_PATH, o.output, o.exec, o.once, dry);
 
 	load(o.config ? o.config : CONF_PATH);
 

@@ -1,7 +1,7 @@
 # powerprofile
 # See LICENSE file for copyright and license details.
 
-VERSION  ?= 0.1.0
+VERSION  ?= 0.2.0
 CC       ?= cc
 
 CFLAGS ?= -Os
@@ -10,16 +10,25 @@ CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wpointer-arith -Wshadow -Wstrict-pr
 
 CPPFLAGS += -MMD -MP -DVERSION=\"${VERSION}\"
 
-PKG        := x11 xrandr
 PKG_CONFIG ?= pkg-config
-CPPFLAGS   += $(shell $(PKG_CONFIG) --cflags $(PKG) 2>/dev/null)
-X_LIBS     := $(shell $(PKG_CONFIG) --libs $(PKG) 2>/dev/null)
+
+# The X11 backend of `watch`: auto builds it when libX11 and libXrandr are
+# found, X11=1 requires them, X11=0 leaves it out. Run `make clean` after
+# changing it.
+X11 ?= auto
+ifeq ($(X11),auto)
+X11 := $(shell $(PKG_CONFIG) --exists x11 xrandr 2>/dev/null && echo 1 || echo 0)
+endif
+ifeq ($(X11),1)
+CPPFLAGS += -DWITH_X11 $(shell $(PKG_CONFIG) --cflags x11 xrandr 2>/dev/null)
+X_LIBS   := $(shell $(PKG_CONFIG) --libs x11 xrandr 2>/dev/null)
 ifeq ($(X_LIBS),)
 X_LIBS := -lX11 -lXrandr
 endif
+endif
 
 # NVML is loaded at run time, so the NVIDIA driver is not a build dependency.
-CLI_LIBS := -ldl
+LIBS := -ldl $(X_LIBS)
 
 DEBUG_CFLAGS  := -g3 -O0 -fsanitize=address,undefined -fno-omit-frame-pointer
 DEBUG_LDFLAGS := -fsanitize=address,leak,undefined
@@ -38,6 +47,9 @@ UDEVDIR     ?= ${PREFIX}/lib/udev/rules.d
 BASHCOMPDIR ?= ${PREFIX}/share/bash-completion/completions
 ZSHCOMPDIR  ?= ${PREFIX}/share/zsh/site-functions
 FISHCOMPDIR ?= ${PREFIX}/share/fish/vendor_completions.d
+LIBEXECDIR  ?= ${PREFIX}/libexec
+
+CPPFLAGS += -DLIBEXECDIR=\"$(LIBEXECDIR)\"
 
 SRCDIR   := src
 BUILDDIR := build
@@ -45,19 +57,13 @@ BINDIR   := $(BUILDDIR)/bin
 OBJDIR   := $(BUILDDIR)/obj
 DOCDIR   := docs
 
-BIN    := powerprofile
-HELPER := powerprofile-x
+BIN := powerprofile
 
-CLI_SRCS    := powerprofile.c ec.c gpu.c ini.c utils.c
-HELPER_SRCS := powerprofile-x.c ini.c utils.c
+SRCS := powerprofile.c watch.c x11.c ec.c gpu.c ini.c utils.c
+OBJS := $(SRCS:%.c=$(OBJDIR)/%.o)
+DEPS := $(OBJS:.o=.d)
 
-CLI_OBJS    := $(CLI_SRCS:%.c=$(OBJDIR)/%.o)
-HELPER_OBJS := $(HELPER_SRCS:%.c=$(OBJDIR)/%.o)
-OBJS        := $(sort $(CLI_OBJS) $(HELPER_OBJS))
-DEPS        := $(OBJS:.o=.d)
-
-TARGET        := $(BINDIR)/$(BIN)
-TARGET_HELPER := $(BINDIR)/$(HELPER)
+TARGET := $(BINDIR)/$(BIN)
 
 COLOR  ?= 1
 PRINTF ?= printf
@@ -76,19 +82,15 @@ COLOR_BLUE   := \033[1;34m
 COLOR_CYAN   := \033[1;36m
 endif
 
-all: $(TARGET) $(TARGET_HELPER)
+all: $(TARGET)
 
 debug: CFLAGS += $(DEBUG_CFLAGS)
 debug: LDFLAGS += $(DEBUG_LDFLAGS)
 debug: clean all
 
-$(TARGET): $(CLI_OBJS) | $(BINDIR)
-	@$(PRINTF) "$(COLOR_GREEN)Linking:$(COLOR_RESET) %s\n" "$@"
-	@$(CC) $(LDFLAGS) -o $@ $(CLI_OBJS) $(CLI_LIBS)
-
-$(TARGET_HELPER): $(HELPER_OBJS) | $(BINDIR)
-	@$(PRINTF) "$(COLOR_GREEN)Linking:$(COLOR_RESET) %s\n" "$@"
-	@$(CC) $(LDFLAGS) -o $@ $(HELPER_OBJS) $(X_LIBS)
+$(TARGET): $(OBJS) | $(BINDIR)
+	@$(PRINTF) "$(COLOR_GREEN)Linking:$(COLOR_RESET) %s (x11: %s)\n" "$@" "$(X11)"
+	@$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 	@$(PRINTF) "$(COLOR_BLUE)Compiling:$(COLOR_RESET) %s\n" "$@"
@@ -102,16 +104,13 @@ clean:
 	@rm -rf $(BUILDDIR)
 
 install: all
-	@$(PRINTF) "$(COLOR_CYAN)Installing $(BIN) and $(HELPER) at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(PREFIX)/bin"
-	@install -d $(DESTDIR)$(PREFIX)/bin
-	@install -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(BIN)
-	@install -m 755 $(TARGET_HELPER) $(DESTDIR)$(PREFIX)/bin/$(HELPER)
+	@$(PRINTF) "$(COLOR_CYAN)Installing $(BIN) at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(PREFIX)/bin"
+	@install -Dm755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(BIN)
+	@install -Dm755 libexec/refresh-wlr $(DESTDIR)$(LIBEXECDIR)/$(BIN)/refresh-wlr
 	@install -d $(DESTDIR)$(MANPREFIX)/man1 $(DESTDIR)$(MANPREFIX)/man5
-	@sed "s/VERSION/$(VERSION)/g" < $(DOCDIR)/$(BIN).1 > $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1
-	@sed "s/VERSION/$(VERSION)/g" < $(DOCDIR)/$(HELPER).1 > $(DESTDIR)$(MANPREFIX)/man1/$(HELPER).1
+	@sed -e "s/VERSION/$(VERSION)/g" -e "s|@LIBEXECDIR@|$(LIBEXECDIR)|g" < $(DOCDIR)/$(BIN).1 > $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1
 	@sed "s/VERSION/$(VERSION)/g" < $(DOCDIR)/$(BIN).conf.5 > $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
-	@chmod 644 $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man1/$(HELPER).1 \
-		$(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
+	@chmod 644 $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
 	@$(PRINTF) "$(COLOR_CYAN)Installing systemd unit and udev rule at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(SYSTEMDDIR)"
 	@install -d $(DESTDIR)$(SYSTEMDDIR) $(DESTDIR)$(UDEVDIR)
 	@sed "s|@BINDIR@|$(PREFIX)/bin|g" < systemd/$(BIN).service \
@@ -123,11 +122,8 @@ install: all
 	@test -e $(DESTDIR)$(SYSCONFDIR)/$(BIN).conf \
 		|| install -Dm644 conf/$(BIN).conf $(DESTDIR)$(SYSCONFDIR)/$(BIN).conf
 	@install -Dm644 completions/$(BIN).bash $(DESTDIR)$(BASHCOMPDIR)/$(BIN)
-	@install -Dm644 completions/$(HELPER).bash $(DESTDIR)$(BASHCOMPDIR)/$(HELPER)
 	@install -Dm644 completions/_$(BIN)     $(DESTDIR)$(ZSHCOMPDIR)/_$(BIN)
-	@install -Dm644 completions/_$(HELPER)  $(DESTDIR)$(ZSHCOMPDIR)/_$(HELPER)
 	@install -Dm644 completions/$(BIN).fish $(DESTDIR)$(FISHCOMPDIR)/$(BIN).fish
-	@install -Dm644 completions/$(HELPER).fish $(DESTDIR)$(FISHCOMPDIR)/$(HELPER).fish
 	@$(PRINTF) "\n$(COLOR_GREEN)Installed.$(COLOR_RESET) Now edit $(SYSCONFDIR)/$(BIN).conf and run:\n"
 	@$(PRINTF) "    sudo systemctl daemon-reload\n"
 	@$(PRINTF) "    sudo systemctl enable $(BIN)\n"
@@ -136,13 +132,12 @@ install: all
 # the config file is left in place
 uninstall:
 	@$(PRINTF) "$(COLOR_CYAN)Uninstalling $(BIN) from:$(COLOR_RESET) %s\n" "$(DESTDIR)$(PREFIX)/bin"
-	@rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN) $(DESTDIR)$(PREFIX)/bin/$(HELPER)
-	@rm -f $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man1/$(HELPER).1 \
-		$(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
+	@rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
+	@rm -rf $(DESTDIR)$(LIBEXECDIR)/$(BIN)
+	@rm -f $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
 	@rm -f $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
-	@rm -f $(DESTDIR)$(BASHCOMPDIR)/$(BIN) $(DESTDIR)$(BASHCOMPDIR)/$(HELPER) \
-	       $(DESTDIR)$(ZSHCOMPDIR)/_$(BIN) $(DESTDIR)$(ZSHCOMPDIR)/_$(HELPER) \
-	       $(DESTDIR)$(FISHCOMPDIR)/$(BIN).fish $(DESTDIR)$(FISHCOMPDIR)/$(HELPER).fish
+	@rm -f $(DESTDIR)$(BASHCOMPDIR)/$(BIN) $(DESTDIR)$(ZSHCOMPDIR)/_$(BIN) \
+	       $(DESTDIR)$(FISHCOMPDIR)/$(BIN).fish
 
 TESTSDIR := $(SRCDIR)/tests
 TESTDIR  := $(BUILDDIR)/tests
@@ -193,6 +188,8 @@ test: $(TESTROOT)
 	@$(TEST_EC)
 	@$(PRINTF) "$(COLOR_BLUE)Testing:$(COLOR_RESET) %s\n" "$(TESTSDIR)/test-profile.sh"
 	@CC="$(CC)" CFLAGS="$(TESTCFLAGS)" sh $(TESTSDIR)/test-profile.sh $(TESTDIR)
+	@$(PRINTF) "$(COLOR_BLUE)Testing:$(COLOR_RESET) %s\n" "$(TESTSDIR)/test-refresh-wlr.sh"
+	@sh $(TESTSDIR)/test-refresh-wlr.sh $(TESTDIR)
 
 -include $(DEPS)
 

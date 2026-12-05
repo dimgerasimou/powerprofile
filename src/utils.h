@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Locations shared by powerprofile and powerprofile-x. Overridable so the
+/* Locations shared by applying and watching. Overridable so the
  * test build can run against a fake tree.
  */
 #ifndef RUNDIR
@@ -17,7 +17,7 @@
 #define CONF_PATH "/etc/powerprofile.conf"
 #endif
 
-/* The profile powerprofile applied last; powerprofile-x watches it. */
+/* The profile applied last; `powerprofile watch` follows it. */
 #define LAST_PATH RUNDIR "/powerprofile-last"
 
 extern int verbose;

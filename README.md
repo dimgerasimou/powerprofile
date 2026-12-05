@@ -13,16 +13,17 @@ Written for an MSI GL66 (i7-11800H, RTX 3060). No daemon, no D-Bus.
 
 ## How it splits
 
-- **`powerprofile`** runs as root and applies a profile: sysfs writes, the
-  EC, NetworkManager, `nvidia-powerd`, NVIDIA clocks through NVML,
-  brightness. It never talks to X.
-- **`powerprofile-x`** runs as you, inside your X session, and sets the
-  refresh rate of the internal panel from the profile `powerprofile`
-  recorded in `/run/powerprofile-last`.
+- **`powerprofile auto`, `set`, ...** run as root and apply a profile:
+  sysfs writes, the EC, NetworkManager, `nvidia-powerd`, NVIDIA clocks
+  through NVML, brightness. They never touch the display.
+- **`powerprofile watch`** runs as you, in your session, and sets the
+  refresh rate of the internal panel from the profile recorded in
+  `/run/powerprofile-last`: through XRandR on X11, through `wlr-randr` on
+  Wayland, or through a command of your own with `--exec`.
 
-They share only the config file and that state file, so the X half needs no
-privileges, no `XAUTHORITY` and no output name: it uses your own X connection
-and finds the panel by itself.
+The two halves share only the config file and that state file, so `watch`
+needs no privileges, no `XAUTHORITY` and no output name: it uses your own
+session and finds the panel by itself.
 
 The EC support is the attribute table of
 [msiecctl](https://github.com/dimgerasimou/msiecctl), used directly: it is
@@ -41,12 +42,19 @@ sudo udevadm control --reload
 ```
 
 `make install` never overwrites an existing `/etc/powerprofile.conf`, and
-`make uninstall` leaves it in place. `PREFIX=` and `DESTDIR=` are honoured.
+`make uninstall` leaves it in place. `PREFIX=`, `LIBEXECDIR=` and `DESTDIR=`
+are honoured. `X11=0` builds without the X11 backend of `watch`, `X11=1`
+requires it; by default it is built when libX11 and libXrandr are found.
+`powerprofile --version` says which. Run `make clean` after changing it.
+
+Upgrading from 0.1: `make install` removes `powerprofile-x`. Replace the
+sudoers file, and change scripts and hooks to the commands below.
 
 ### Dependencies
 
 - C compiler (gcc/clang), make
-- `libX11` and `libXrandr` development files (`powerprofile-x` only)
+- optional: `libX11` and `libXrandr` development files, for `watch` on X11
+- `wlr-randr` and `jq` at run time, for `watch` on Wayland
 - Linux with `intel_pstate` and `intel-rapl`
 - the `msi-ec` kernel module, loaded, for the EC keys (`lsmod | grep msi_ec`)
 - `iw`, for `wifi_powersave` (NetworkManager is optional: with it a reconnect
@@ -59,8 +67,12 @@ sudo udevadm control --reload
 1. Edit `/etc/powerprofile.conf`: set `backlight` and adjust the profiles.
    It must be owned by root and not writable by others.
 2. Passwordless manual switching: `conf/powerprofile.sudoers`, instructions
-   inside. Add one line per profile you apply or request.
-3. Put `powerprofile-x &` in your window manager's autostart.
+   inside. Add one line per profile you set or request.
+3. Put `powerprofile watch &` in your session's autostart. A compositor that
+   applies its monitor rules again on hotplug or reload (Hyprland does)
+   resets the rate: run `powerprofile watch --once` after those. A Wayland
+   client that sets a mode for the panel, such as kanshi with a `mode` line
+   for it, keeps the rate from changing.
 4. TLP: empty its CPU options (`CPU_ENERGY_PERF_POLICY_ON_AC=""`,
    `..._ON_BAT`, `CPU_BOOST_ON_AC`, `CPU_BOOST_ON_BAT`,
    `CPU_SCALING_GOVERNOR_ON_*`) or remove it. Both would write EPP and turbo.
@@ -71,19 +83,20 @@ does it when the AC adapter is plugged or unplugged.
 ## Usage
 
 ```
-powerprofile                          # status (default)
-powerprofile --list                   # the profile names
-powerprofile --auto                   # your choice, else the request, else on_battery or on_ac
-powerprofile --profile gaming         # choose a profile for this power source
-powerprofile --reset                  # forget that choice
-powerprofile --request gaming         # for hooks, e.g. a game starting
-powerprofile --release gaming         # for hooks, e.g. a game exiting
-powerprofile --dry-run --profile saver
-powerprofile-x --once --verbose       # apply the current refresh rate once
+powerprofile                    # status (default)
+powerprofile list               # the profile names
+powerprofile auto               # your choice, else the request, else on_battery or on_ac
+powerprofile set gaming         # choose a profile for this power source
+powerprofile reset              # forget that choice
+powerprofile request gaming     # for hooks, e.g. a game starting
+powerprofile release gaming     # for hooks, e.g. a game exiting
+powerprofile --dry-run set saver
+powerprofile watch              # in your session: follow the refresh rates
+powerprofile watch --once       # set the current one and exit
 ```
 
-All actions but `--status` and `--list` need root unless `--dry-run` is given. See
-`powerprofile --help`, `man powerprofile`, `man powerprofile-x` and
+`auto`, `set`, `reset`, `request` and `release` need root unless `--dry-run`
+is given. See `powerprofile --help`, `man powerprofile` and
 `man powerprofile.conf`.
 
 ## Config
@@ -91,7 +104,7 @@ All actions but `--status` and `--list` need root unless `--dry-run` is given. S
 `/etc/powerprofile.conf`, INI style, full-line `#` comments only. Two profiles
 are chosen automatically from the AC adapter, named by `on_battery` and
 `on_ac` (defaults `bat` and `ac`); both must exist. Other sections are applied
-with `--profile` or `--request`.
+with `set` or `request`.
 
 `[default]` is what every profile starts from: a profile takes each key it
 leaves out from there, so it only lists what differs. This is what makes
@@ -108,7 +121,7 @@ its section and key.
 | key | |
 |-----|-|
 | `backlight` | global: device under `/sys/class/backlight`, default the first one |
-| `on_battery`, `on_ac` | global: the profile `--auto` applies on battery / on AC, default `bat` / `ac` |
+| `on_battery`, `on_ac` | global: the profile `auto` applies on battery / on AC, default `bat` / `ac` |
 | `epp` | `performance`, `balance_performance`, `balance_power`, `power`; needs HWP, see Notes |
 | `governor` | cpufreq governor for every CPU; what exists depends on the driver, an unavailable one is refused |
 | `epb` | `performance`, `balance-performance`, `normal`, `balance-power`, `power`; works without HWP |
@@ -120,7 +133,7 @@ its section and key.
 | `gpu_clock`, `mem_clock` | NVIDIA core / memory clock lock: `MIN-MAX` MHz (`MAX` may be `max`), one clock to fix it, or `auto`; see Notes |
 | `wifi_powersave` | `on` / `off`, every wireless interface |
 | `brightness` | 1-100, % of max |
-| `refresh` | Hz or `max`, applied by `powerprofile-x` |
+| `refresh` | Hz or `max`, applied by `powerprofile watch` |
 | `only` | `ac` or `bat`: usable on that power source only |
 | `run` | extra shell command, runs as root |
 | `shift_mode` `fan_mode` `cooler_boost` `super_battery` `charge_start` `charge_end` `kbd_backlight` | EC attributes; `msiecctl --list` shows what your firmware has |
@@ -134,8 +147,8 @@ each profile listing only its differences.
   rest. Nothing a previous profile set is left behind, unless no section
   names it.
 - The first of these that fits the power source applies: your choice for it
-  (`--profile`, until `--reset`), the requested profile (`--request`, until
-  `--release`), the `on_ac` or `on_battery` profile. Each source keeps its own
+  (`set`, until `reset`), the requested profile (`request`, until
+  `release`), the `on_ac` or `on_battery` profile. Each source keeps its own
   choice, and choosing a default counts. Choices and requests end at reboot.
 - Brightness is applied only when the profile changes, so re-applying it
   after resume never undoes a brightness you set by hand.
@@ -152,12 +165,14 @@ each profile listing only its differences.
 - NVIDIA clock locks go through NVML, loaded only when a profile has
   `gpu_clock` or `mem_clock`. A GPU suspended by runtime PM is left alone
   rather than woken. A lock the GPU refuses is reported; going back to `auto`
-  never is, since there is nothing to undo. `--status` shows the live clocks
+  never is, since there is nothing to undo. `status` shows the live clocks
   without waking the GPU.
-- `powerprofile-x` acts on the profile name, at startup and when it changes,
-  never on a rewrite of the same profile, so a manual `xrandr` change stays.
-  `max` is the highest rate at the current resolution, a number picks the
-  closest. It waits with inotify, and exits when X does.
+- `watch` acts on the profile name, at startup and when it changes, never on
+  a rewrite of the same profile, so a rate you set by hand stays. `max` is
+  the highest rate at the current resolution, a number picks the closest. It
+  waits with inotify, and exits when the X server or the Wayland compositor
+  does. It picks `--exec` if given, else Wayland if `WAYLAND_DISPLAY` is set,
+  else X11.
 
 ## Testing
 
@@ -168,7 +183,8 @@ make test
 Runs the attribute-table tests, then builds `powerprofile` against a
 synthetic sysfs tree with a fake msi-ec, NVML, `iw`, `nmcli` and `systemctl`,
 and walks it through battery, AC, overrides, EC writes, Wi-Fi, GPU clock
-locks, dry runs and config errors under ASan/UBSan. Nothing touches the real machine. `make debug`
+locks, dry runs, config errors and `watch` under ASan/UBSan, then the Wayland
+helper against a fake `wlr-randr`. Nothing touches the real machine. `make debug`
 builds with the sanitizers and `-fanalyzer`.
 
 ## Notes
@@ -178,7 +194,7 @@ builds with the sanitizers and `-fanalyzer`.
 - CPU frequency policy depends on the cpufreq driver. `epp` needs HWP (Intel
   Speed Shift); without it the kernel starts `intel_pstate` in passive mode
   (the `intel_cpufreq` driver), where there is no EPP and the controls are
-  `governor` and `epb`. `powerprofile --status` shows the driver, the
+  `governor` and `epb`. `powerprofile status` shows the driver, the
   governor and `epp: n/a`, and applying a key the driver lacks warns. HWP is
   also what provides `cpufreq/base_frequency`, which `nvidia-powerd` reads.
   If your BIOS has an "Intel Speed Shift" option, enabling it brings `epp`
@@ -199,7 +215,7 @@ builds with the sanitizers and `-fanalyzer`.
   Ampere or newer GPU.
 - The driver keeps a clock lock only while the GPU stays initialized. The
   systemd unit runs at boot, often before anything uses the dGPU, so the
-  lock can be gone by the time the desktop is up; run `powerprofile --auto`
+  lock can be gone by the time the desktop is up; run `powerprofile auto`
   from your compositor's autostart (the sudoers file allows it) to apply it
   then. A GPU that suspends and wakes again also comes back unlocked.
 - dGPU runtime PM (`NVreg_DynamicPowerManagement`), PCI runtime PM and audio

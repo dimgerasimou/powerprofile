@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart=@BINDIR@/powerprofile --auto
+ExecStart=@BINDIR@/powerprofile auto
 
 # Runs as root to write sysfs and to run the config's commands; take away
 # what it will never use.
