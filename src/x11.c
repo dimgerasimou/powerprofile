@@ -7,6 +7,7 @@
 
 #include <X11/Xlib.h>
 #include <X11/extensions/Xrandr.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -63,6 +64,25 @@ is_internal(const char *name)
 	return 0;
 }
 
+/* The output, connected and on, and its CRTC; both freed by the caller. */
+static XRROutputInfo *
+find(XRRScreenResources *res, const char *output, XRRCrtcInfo **crtc)
+{
+	for (int i = 0; i < res->noutput; i++) {
+		XRROutputInfo *o = XRRGetOutputInfo(dpy, res, res->outputs[i]);
+
+		if (!o)
+			continue;
+		if (o->connection == RR_Connected && o->crtc
+		    && (output ? strcmp(o->name, output) == 0 : is_internal(o->name))
+		    && (*crtc = XRRGetCrtcInfo(dpy, res, o->crtc)))
+			return o;
+		XRRFreeOutputInfo(o);
+	}
+
+	return NULL;
+}
+
 int
 x11_open(void)
 {
@@ -75,71 +95,83 @@ x11_open(void)
 	return ConnectionNumber(dpy);
 }
 
-/* Keeps the current resolution: "max" picks its highest rate, a number the
- * closest.
- */
-void
-x11_refresh(const char *want, const char *output)
+int
+x11_rate(const char *output, char *name, size_t namesz, double *rate)
 {
 	XRRScreenResources *res;
-	double target = strcmp(want, "max") == 0 ? 0 : atof(want);
-	int done = 0;
+	XRROutputInfo *o;
+	XRRCrtcInfo *c;
+	const XRRModeInfo *cur;
+	int ret = -1;
 
 	if (!(res = XRRGetScreenResourcesCurrent(dpy, DefaultRootWindow(dpy))))
-		return;
+		return -1;
 
-	for (int i = 0; i < res->noutput && !done; i++) {
-		XRROutputInfo *o = XRRGetOutputInfo(dpy, res, res->outputs[i]);
-		const XRRModeInfo *cur, *best = NULL;
-		XRRCrtcInfo *c;
-		double best_rate = 0;
-
-		if (!o)
-			continue;
-
-		if (o->connection != RR_Connected || !o->crtc ||
-		    !(output ? strcmp(o->name, output) == 0 : is_internal(o->name))) {
-			XRRFreeOutputInfo(o);
-			continue;
+	if ((o = find(res, output, &c))) {
+		if ((cur = mode_by_id(res, c->mode))) {
+			snprintf(name, namesz, "%s", o->name);
+			*rate = rate_of(cur);
+			ret = 0;
 		}
-
-		done = 1;
-		c = XRRGetCrtcInfo(dpy, res, o->crtc);
-		cur = c ? mode_by_id(res, c->mode) : NULL;
-
-		for (int j = 0; cur && j < o->nmode; j++) {
-			const XRRModeInfo *m = mode_by_id(res, o->modes[j]);
-			double r;
-
-			if (!m || m->width != cur->width || m->height != cur->height)
-				continue;
-
-			r = rate_of(m);
-			if (!best || (target > 0 ? dist(r, target) < dist(best_rate, target)
-			                         : r > best_rate)) {
-				best = m;
-				best_rate = r;
-			}
-		}
-
-		if (best && best->id != c->mode) {
-			vinfo("%s: %.2f Hz -> %.2f Hz", o->name, rate_of(cur), best_rate);
-			XRRSetCrtcConfig(dpy, res, o->crtc, CurrentTime, c->x, c->y,
-			                 best->id, c->rotation, c->outputs, c->noutput);
-		} else {
-			vinfo("%s: already at %.2f Hz", o->name, cur ? rate_of(cur) : 0);
-		}
-
-		if (c)
-			XRRFreeCrtcInfo(c);
+		XRRFreeCrtcInfo(c);
 		XRRFreeOutputInfo(o);
 	}
 
-	if (!done)
-		warn("no %s connected", output ? output : "internal panel (eDP, LVDS or DSI)");
-
 	XRRFreeScreenResources(res);
-	XFlush(dpy);
+	return ret;
+}
+
+/* Keeps the current resolution: "max" and "min" pick its highest and lowest
+ * rate, a number the closest.
+ */
+double
+x11_refresh(const char *want, const char *output)
+{
+	XRRScreenResources *res;
+	XRROutputInfo *o;
+	XRRCrtcInfo *c;
+	const XRRModeInfo *cur, *best = NULL;
+	double target = atof(want), best_rate = -1;
+	int hi = strcmp(want, "max") == 0, lo = strcmp(want, "min") == 0;
+
+	if (!(res = XRRGetScreenResourcesCurrent(dpy, DefaultRootWindow(dpy))))
+		return -1;
+
+	if (!(o = find(res, output, &c))) {
+		warn("no %s connected", output ? output : "internal panel (eDP, LVDS or DSI)");
+		XRRFreeScreenResources(res);
+		return -1;
+	}
+
+	cur = mode_by_id(res, c->mode);
+	for (int j = 0; cur && j < o->nmode; j++) {
+		const XRRModeInfo *m = mode_by_id(res, o->modes[j]);
+		double r;
+
+		if (!m || m->width != cur->width || m->height != cur->height)
+			continue;
+
+		r = rate_of(m);
+		if (!best || (hi ? r > best_rate : lo ? r < best_rate
+		                  : dist(r, target) < dist(best_rate, target))) {
+			best = m;
+			best_rate = r;
+		}
+	}
+
+	if (best && best->id != c->mode) {
+		vinfo("%s: %.2f Hz -> %.2f Hz", o->name, rate_of(cur), best_rate);
+		XRRSetCrtcConfig(dpy, res, o->crtc, CurrentTime, c->x, c->y,
+		                 best->id, c->rotation, c->outputs, c->noutput);
+		XFlush(dpy);
+	} else if (cur) {
+		vinfo("%s: already at %.2f Hz", o->name, rate_of(cur));
+	}
+
+	XRRFreeCrtcInfo(c);
+	XRRFreeOutputInfo(o);
+	XRRFreeScreenResources(res);
+	return best_rate;
 }
 
 /* Xlib's own IO error handler exits once the server is gone. */
@@ -161,11 +193,24 @@ x11_open(void)
 	return -1;
 }
 
-void
+int
+x11_rate(const char *output, char *name, size_t namesz, double *rate)
+{
+	(void)output;
+	(void)name;
+	(void)namesz;
+	(void)rate;
+
+	return -1;
+}
+
+double
 x11_refresh(const char *want, const char *output)
 {
 	(void)want;
 	(void)output;
+
+	return -1;
 }
 
 void

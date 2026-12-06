@@ -167,7 +167,24 @@ or
 .BR DSI* .
 The rate is chosen among the modes the panel has at its current resolution:
 .B max
-picks the highest, a number picks the closest.
+picks the highest,
+.B min
+the lowest, a number the closest.
+
+.PP
+A profile with no
+.B refresh
+puts back the rate that the last change replaced: unplugging lowers the
+rate, plugging in again returns to whatever it was before, by hand or by
+the compositor. That happens only if the panel is still at the rate
+.B watch
+set; a rate changed since is kept. What to put back is kept in
+.IR $XDG_RUNTIME_DIR/powerprofile\-refresh ,
+which
+.B watch \-\-once
+shares; without
+.B XDG_RUNTIME_DIR
+nothing is put back.
 
 .PP
 It waits with inotify and uses no CPU between profile changes. The rate is
@@ -185,10 +202,12 @@ if given: runs
 where
 .I rate
 is
-.B max
+.BR max ,
+.B min
 or a number of Hz, and waits for it. The command is found in
 .BR PATH ;
-a non-zero exit status is reported.
+a non-zero exit status is reported. It is not asked to put a rate back,
+as watch cannot read the rate through it.
 .TP
 .B Wayland
 if

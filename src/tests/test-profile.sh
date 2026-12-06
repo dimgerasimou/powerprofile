@@ -218,7 +218,7 @@ CONF
 conf=$root/powerprofile.conf
 
 $CC ${CFLAGS:--O0} -DVERSION='"test"' -DSYSFS="\"$S\"" -DRUNDIR="\"$root/run\"" \
-	-DREQUIRE_ROOT=0 -DEC_PLATFORM_DIR="\"$ec\"" \
+	-DREQUIRE_ROOT=0 -DEC_PLATFORM_DIR="\"$ec\"" -DLIBEXECDIR="\"$root/libexec\"" \
 	-DEC_SUPPLY_DIR="\"$S/class/power_supply\"" -DNVML_LIB="\"$root/libnvidia-ml.so.1\"" \
 	-I"$src" -o "$root/powerprofile" "$src/powerprofile.c" "$src/watch.c" "$src/x11.c" \
 	"$src/ec.c" "$src/gpu.c" "$src/ini.c" "$src/utils.c" -ldl \
@@ -762,6 +762,70 @@ echo bat > "$root/run/powerprofile-last"; sleep 1
 echo ac > "$root/run/powerprofile-last"; sleep 1
 kill "$wpid"; wait "$wpid" 2>/dev/null
 expect "watch follows profile changes, not rewrites" "max,60,max" "$(rates)"
+
+# --- watch puts back the rate it replaced ---
+# A fake Wayland helper for a panel with 144, 120, 60 and 48 Hz modes.
+mkdir -p "$root/libexec/powerprofile" "$root/xdg"
+cat > "$root/libexec/powerprofile/refresh-wlr" <<'HELPER'
+#!/bin/sh
+panel=$PANEL_FILE
+case $1 in
+--get) echo "eDP-1 $(cat "$panel")"; exit 0 ;;
+max) r=144.028 ;;
+min) r=48 ;;
+*) r=$(printf '144.028\n120\n60.003\n48\n' | awk -v w="$1" \
+	'{ d = $1 - w; if (d < 0) d = -d; if (NR == 1 || d < b) { b = d; r = $1 } } END { print r }') ;;
+esac
+echo "$r" > "$panel"
+echo "$r"
+HELPER
+chmod +x "$root/libexec/powerprofile/refresh-wlr"
+printf '[bat]\nrefresh = 60\n[ac]\nepp = power\n[saver]\nrefresh = min\n[gaming]\nrefresh = max\n' \
+	> "$root/restore.conf"
+
+w() {
+	echo "$1" > "$root/run/powerprofile-last"
+	env -u DISPLAY WAYLAND_DISPLAY=wayland-9 XDG_RUNTIME_DIR=$root/xdg PANEL_FILE=$root/panel \
+		"$root/powerprofile" --config "$root/restore.conf" watch --once >/dev/null 2>&1
+}
+panel() { echo "$1" > "$root/panel"; }
+at() { cat "$root/panel"; }
+saved() { val "$root/xdg/powerprofile-refresh"; }
+
+rm -f "$root/xdg/powerprofile-refresh"
+panel 144.028; w bat
+expect "a lower rate remembers the one it replaced" "60.003 eDP-1 60.003 144.028" "$(at) $(saved)"
+w ac
+expect "a profile without refresh puts it back" "144.028 -" "$(at) $(saved)"
+panel 120; w bat; w ac
+expect "...whatever it was" "120" "$(at)"
+panel 144.028; w bat; panel 48; w ac
+expect "a rate changed by hand since is kept" "48 -" "$(at) $(saved)"
+panel 144.028; w bat; w saver
+expect "min, keeping the first rate replaced" "48 eDP-1 48.000 144.028" "$(at) $(saved)"
+w ac
+expect "...which is the one put back" "144.028" "$(at)"
+panel 144.028; w bat; panel 144.028; w bat; w ac
+expect "a rate reset by the compositor is lowered and put back again" "144.028 -" "$(at) $(saved)"
+panel 60.003; w gaming; w ac
+expect "an explicit max is undone too" "60.003 -" "$(at) $(saved)"
+panel 144.028; w ac
+expect "nothing to put back: left alone" "144.028 -" "$(at) $(saved)"
+echo bat > "$root/run/powerprofile-last"
+env -u DISPLAY -u XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-9 PANEL_FILE=$root/panel \
+	"$root/powerprofile" --config "$root/restore.conf" watch --once >/dev/null 2>&1
+echo ac > "$root/run/powerprofile-last"
+env -u DISPLAY -u XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-9 PANEL_FILE=$root/panel \
+	"$root/powerprofile" --config "$root/restore.conf" watch --once >/dev/null 2>&1
+expect "without XDG_RUNTIME_DIR nothing is put back" "60.003" "$(at)"
+: > "$root/rates"
+echo ac > "$root/run/powerprofile-last"
+env -u DISPLAY -u WAYLAND_DISPLAY "$root/powerprofile" --config "$root/restore.conf" \
+	watch --once --exec "$root/bin/rate" >/dev/null 2>&1
+expect "--exec is not asked to put anything back" "" "$(rates)"
+printf '[bat]\nrefresh = min\n[ac]\nrefresh = max\n' > "$root/min.conf"
+"$root/powerprofile" --config "$root/min.conf" list >/dev/null 2>&1
+expect "refresh takes min" "0" "$?"
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures test(s) failed"

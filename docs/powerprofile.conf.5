@@ -204,11 +204,15 @@ Screen brightness, as a percentage from 1 to 100 of the maximum. Applied
 when the profile changes.
 .TP
 .B refresh
-Display refresh rate: a number in Hz, or
+Display refresh rate: a number in Hz for the closest,
 .B max
-for the highest at the current resolution. Applied by
+for the highest or
+.B min
+for the lowest, at the current resolution. Applied by
 .B powerprofile watch
-in your session; see
+in your session. A profile without it, and a
+.B [default]
+without it, puts back the rate that an earlier profile replaced; see
 .BR powerprofile (1).
 .TP
 .B only

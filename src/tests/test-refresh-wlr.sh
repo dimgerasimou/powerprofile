@@ -37,16 +37,16 @@ outputs() {
 JSON
 }
 
-# run CUR ARGS...: the exit status and what was set, or "-"
+# run CUR ARGS...: the exit status, what was set or "-", and what it printed
 run() {
 	outputs "$1"
 	shift
 	: > "$root/set"
-	PATH=$root/bin:$PATH FAKE_JSON=$root/outputs.json FAKE_SET=$root/set \
-		sh "$script" "$@" 2>/dev/null
+	printed=$(PATH=$root/bin:$PATH FAKE_JSON=$root/outputs.json FAKE_SET=$root/set \
+		sh "$script" "$@" 2>/dev/null)
 	rc=$?
 	out=$(cat "$root/set")
-	echo "$rc ${out:--}"
+	echo "$rc ${out:--} | $printed"
 }
 
 expect() {
@@ -58,15 +58,19 @@ expect() {
 	fi
 }
 
-expect "60 Hz on the panel" "0 --output eDP-1 --mode 1920x1080@60.002998" "$(run 144 60)"
-expect "max on the panel" "0 --output eDP-1 --mode 1920x1080@144.028" "$(run 60 max)"
-expect "already there: nothing is set" "0 -" "$(run 144 max)"
-expect "already there, by number" "0 -" "$(run 60 60)"
-expect "a named output, closest rate" "0 --output HDMI-A-1 --mode 2560x1440@119.998001" "$(run 144 110 HDMI-A-1)"
-expect "only modes at the current resolution" "0 --output HDMI-A-1 --mode 2560x1440@59.951" "$(run 144 50 HDMI-A-1)"
-expect "an unknown output sets nothing" "0 -" "$(run 144 60 nosuch)"
-expect "a bad value is refused" "1 -" "$(run 144 fast)"
-expect "an empty value is refused" "1 -" "$(run 144 '')"
+expect "60 Hz on the panel" "0 --output eDP-1 --mode 1920x1080@60.002998 | 60.002998" "$(run 144 60)"
+expect "max on the panel" "0 --output eDP-1 --mode 1920x1080@144.028 | 144.028" "$(run 60 max)"
+expect "min on the panel" "0 --output eDP-1 --mode 1920x1080@60.002998 | 60.002998" "$(run 144 min)"
+expect "already there: nothing is set, the rate is printed" "0 - | 144.028" "$(run 144 max)"
+expect "already there, by number" "0 - | 60.002998" "$(run 60 60)"
+expect "a restored rate finds its mode" "0 --output eDP-1 --mode 1920x1080@144.028 | 144.028" "$(run 60 144.028)"
+expect "a named output, closest rate" "0 --output HDMI-A-1 --mode 2560x1440@119.998001 | 119.998001" "$(run 144 110 HDMI-A-1)"
+expect "only modes at the current resolution" "0 --output HDMI-A-1 --mode 2560x1440@59.951 | 59.951" "$(run 144 min HDMI-A-1)"
+expect "--get prints the panel and its rate" "0 - | eDP-1 60.002998" "$(run 60 --get)"
+expect "--get on a named output" "0 - | HDMI-A-1 143.990997" "$(run 60 --get HDMI-A-1)"
+expect "an unknown output sets and prints nothing" "0 - | " "$(run 144 60 nosuch)"
+expect "a bad value is refused" "1 - | " "$(run 144 fast)"
+expect "an empty value is refused" "1 - | " "$(run 144 '')"
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures refresh tests failed"

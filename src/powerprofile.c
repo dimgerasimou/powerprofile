@@ -181,7 +181,7 @@ static const char *const epb_values[]       = { "performance", "balance-performa
                                                 "balance-power", "power", NULL };
 static const char *const aspm_values[]      = { "default", "powersave", "powersupersave", NULL };
 static const char *const only_values[]      = { "ac", "bat", NULL };
-static const char *const refresh_keywords[] = { "max", NULL };
+static const char *const refresh_keywords[] = { "max", "min", NULL };
 
 #define FIELD(k, m, kind, lo, hi, v) \
 	{ k, offsetof(Profile, m), sizeof(((Profile *)0)->m), kind, lo, hi, v }
@@ -354,8 +354,12 @@ field_check(const Field *f, const char *val, char *err, size_t errsz)
 			break;
 		d = strtod(val, &end);
 		if (end == val || *end != '\0' || d <= 0) {
+			char words[64] = "";
+
+			if (f->values)
+				join_list(f->values, words, sizeof(words));
 			snprintf(err, errsz, "takes a positive number%s%s, not \"%s\"",
-			         f->values ? " or " : "", f->values ? f->values[0] : "", val);
+			         f->values ? " or " : "", words, val);
 			return -1;
 		}
 		break;

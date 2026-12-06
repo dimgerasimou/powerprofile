@@ -47,8 +47,9 @@ are honoured. `X11=0` builds without the X11 backend of `watch`, `X11=1`
 requires it; by default it is built when libX11 and libXrandr are found.
 `powerprofile --version` says which. Run `make clean` after changing it.
 
-Upgrading from 0.1: `make install` removes `powerprofile-x`. Replace the
-sudoers file, and change scripts and hooks to the commands below.
+Upgrading from 0.1: remove `powerprofile-x` and its man page and
+completions, replace the sudoers file, and change scripts and hooks to the
+commands below.
 
 ### Dependencies
 
@@ -133,7 +134,7 @@ its section and key.
 | `gpu_clock`, `mem_clock` | NVIDIA core / memory clock lock: `MIN-MAX` MHz (`MAX` may be `max`), one clock to fix it, or `auto`; see Notes |
 | `wifi_powersave` | `on` / `off`, every wireless interface |
 | `brightness` | 1-100, % of max |
-| `refresh` | Hz or `max`, applied by `powerprofile watch` |
+| `refresh` | Hz (the closest), `max` or `min`, applied by `powerprofile watch`; unset puts back the rate it replaced |
 | `only` | `ac` or `bat`: usable on that power source only |
 | `run` | extra shell command, runs as root |
 | `shift_mode` `fan_mode` `cooler_boost` `super_battery` `charge_start` `charge_end` `kbd_backlight` | EC attributes; `msiecctl --list` shows what your firmware has |
@@ -168,9 +169,12 @@ each profile listing only its differences.
   never is, since there is nothing to undo. `status` shows the live clocks
   without waking the GPU.
 - `watch` acts on the profile name, at startup and when it changes, never on
-  a rewrite of the same profile, so a rate you set by hand stays. `max` is
-  the highest rate at the current resolution, a number picks the closest. It
-  waits with inotify, and exits when the X server or the Wayland compositor
+  a rewrite of the same profile, so a rate you set by hand stays. `max` and
+  `min` are the highest and lowest rate at the current resolution, a number
+  picks the closest. A profile without `refresh` puts back the rate the last
+  change replaced, if the panel is still at the rate `watch` set; that is
+  kept in `$XDG_RUNTIME_DIR/powerprofile-refresh`. `--exec` cannot read the
+  rate, so with it nothing is put back. It waits with inotify, and exits when the X server or the Wayland compositor
   does. It picks `--exec` if given, else Wayland if `WAYLAND_DISPLAY` is set,
   else X11.
 

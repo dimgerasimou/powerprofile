@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,11 +46,22 @@ static Backend     backend;
 static const char *config, *output, *exec_cmd;
 static int         dry;
 
-static int  conf_cb(void *user, const char *sec, const char *key, const char *val);
-static int  conf_refresh(const char *profile, char *out, size_t outsz);
-static void run(const char *prog, const char *want);
-static void set_rate(const char *want);
-static void sync_profile(char *applied, size_t appliedsz);
+/* What watch last changed: the output, the rate it set, the rate it
+ * replaced. Shared with `watch --once`, which runs as another process.
+ */
+static char state_path[PATH_MAX];
+
+static int    conf_cb(void *user, const char *sec, const char *key, const char *val);
+static int    conf_refresh(const char *profile, char *out, size_t outsz);
+static int    run(const char *prog, const char *arg, char *out, size_t outsz);
+static int    near(double a, double b);
+static int    current(char *name, size_t namesz, double *rate);
+static double set_rate(const char *want);
+static int    load_state(char *name, size_t namesz, double *set, double *saved);
+static void   save_state(const char *name, double set, double saved);
+static void   clear_state(void);
+static void   apply_rate(const char *want);
+static void   sync_profile(char *applied, size_t appliedsz);
 static int  wl_connect(void);
 static void session_event(int fd);
 
@@ -97,43 +109,208 @@ conf_refresh(const char *profile, char *out, size_t outsz)
 	return q.found ? 0 : -1;
 }
 
-/* Runs `prog want [output]` and waits for it. */
-static void
-run(const char *prog, const char *want)
+/* Runs `prog arg [output]` and waits for it. With `out`, its output goes
+ * there, first line only. Returns 0 if it exited 0, else -1.
+ */
+static int
+run(const char *prog, const char *arg, char *out, size_t outsz)
 {
+	char buf[256];
+	size_t len = 0;
+	ssize_t n;
 	pid_t pid;
-	int st;
+	int st, p[2] = { -1, -1 };
+
+	if (out && pipe(p) < 0) {
+		warn("pipe:");
+		return -1;
+	}
 
 	if ((pid = fork()) < 0) {
 		warn("fork:");
-		return;
+		if (out) {
+			close(p[0]);
+			close(p[1]);
+		}
+		return -1;
 	}
 
 	if (pid == 0) {
-		execlp(prog, prog, want, output, (char *)NULL);
+		if (out) {
+			dup2(p[1], STDOUT_FILENO);
+			close(p[0]);
+			close(p[1]);
+		}
+		execlp(prog, prog, arg, output, (char *)NULL);
 		warn("%s:", prog);
 		_exit(127);
 	}
 
-	if (waitpid(pid, &st, 0) < 0)
+	if (out) {
+		close(p[1]);
+		while ((n = read(p[0], buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR))
+			for (ssize_t k = 0; k < n && len + 1 < outsz; k++)
+				out[len++] = buf[k];
+		close(p[0]);
+		out[len] = '\0';
+		out[strcspn(out, "\n")] = '\0';
+	}
+
+	if (waitpid(pid, &st, 0) < 0) {
 		warn("waitpid:");
-	else if (WIFEXITED(st) && WEXITSTATUS(st) != 0 && WEXITSTATUS(st) != 127)
-		warn("%s exited with status %d", prog, WEXITSTATUS(st));
+		return -1;
+	}
+	if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+		if (WIFEXITED(st) && WEXITSTATUS(st) != 127)
+			warn("%s exited with status %d", prog, WEXITSTATUS(st));
+		return -1;
+	}
+
+	return 0;
+}
+
+static int
+near(double a, double b)
+{
+	return (a > b ? a - b : b - a) < 0.5;
+}
+
+/* The output's name and rate, where the backend can read them. */
+static int
+current(char *name, size_t namesz, double *rate)
+{
+	char out[128], *sp;
+	size_t len;
+
+	switch (backend) {
+	case B_X11:
+		return x11_rate(output, name, namesz, rate);
+	case B_WLR:
+		if (run(WLR_HELPER, "--get", out, sizeof(out)) < 0 || !(sp = strchr(out, ' ')))
+			return -1;
+		if ((len = (size_t)(sp - out)) >= namesz)
+			return -1;
+		memcpy(name, out, len);
+		name[len] = '\0';
+		*rate = atof(sp + 1);
+		return *rate > 0 ? 0 : -1;
+	case B_EXEC:
+		break;
+	}
+
+	return -1;
+}
+
+/* Returns the rate the output is at after, or -1 if unknown. */
+static double
+set_rate(const char *want)
+{
+	char out[64];
+
+	switch (backend) {
+	case B_X11:
+		return x11_refresh(want, output);
+	case B_WLR:
+		if (run(WLR_HELPER, want, out, sizeof(out)) < 0 || !out[0])
+			return -1;
+		return atof(out);
+	case B_EXEC:
+		run(exec_cmd, want, NULL, 0);
+		break;
+	}
+
+	return -1;
+}
+
+static int
+load_state(char *name, size_t namesz, double *set, double *saved)
+{
+	char line[128], n[64];
+	int ret = -1;
+
+	if (!state_path[0] || readfile(state_path, line, sizeof(line)) < 0)
+		return -1;
+	if (sscanf(line, "%63s %lf %lf", n, set, saved) == 3) {
+		snprintf(name, namesz, "%s", n);
+		ret = 0;
+	}
+
+	return ret;
 }
 
 static void
-set_rate(const char *want)
+save_state(const char *name, double set, double saved)
 {
+	char tmp[PATH_MAX + 8];
+	FILE *f;
+
+	if (!state_path[0])
+		return;
+	snprintf(tmp, sizeof(tmp), "%s.tmp", state_path);
+	if (!(f = fopen(tmp, "w"))) {
+		warn("%s:", tmp);
+		return;
+	}
+	fprintf(f, "%s %.3f %.3f\n", name, set, saved);
+	if (fclose(f) != 0 || rename(tmp, state_path) != 0) {
+		warn("%s:", state_path);
+		unlink(tmp);
+	}
+}
+
+static void
+clear_state(void)
+{
+	if (state_path[0])
+		unlink(state_path);
+}
+
+/* Sets `want`, remembering the rate it replaced; NULL puts that back, if
+ * the output is still at the rate watch set. Anything else changed it since,
+ * by hand or by the compositor, and wins.
+ */
+static void
+apply_rate(const char *want)
+{
+	char name[64], sname[64], rate[32];
+	double cur, set, saved, now;
+	int ours;
+
 	if (dry) {
-		printf("would set the refresh rate to %s (%s)\n", want, backend_names[backend]);
+		if (want)
+			printf("would set the refresh rate to %s (%s)\n", want, backend_names[backend]);
+		else if (load_state(sname, sizeof(sname), &set, &saved) == 0)
+			printf("would restore %s to %.3f Hz, if it is still at %.3f (%s)\n",
+			       sname, saved, set, backend_names[backend]);
 		return;
 	}
 
-	switch (backend) {
-	case B_X11:  x11_refresh(want, output); break;
-	case B_WLR:  run(WLR_HELPER, want);     break;
-	case B_EXEC: run(exec_cmd, want);       break;
+	if (current(name, sizeof(name), &cur) < 0) {
+		if (want)
+			set_rate(want);
+		return;
 	}
+
+	ours = load_state(sname, sizeof(sname), &set, &saved) == 0
+	       && strcmp(name, sname) == 0 && near(cur, set);
+
+	if (!want) {
+		if (ours) {
+			snprintf(rate, sizeof(rate), "%.3f", saved);
+			vinfo("%s: restoring %s Hz", name, rate);
+			set_rate(rate);
+		}
+		clear_state();
+		return;
+	}
+
+	if (!ours)
+		saved = cur;
+	now = set_rate(want);
+	if (now > 0 && !near(now, saved))
+		save_state(name, now, saved);
+	else
+		clear_state();
 }
 
 /* Applies the rate of the current profile if its name changed since the
@@ -155,9 +332,10 @@ sync_profile(char *applied, size_t appliedsz)
 
 	if (conf_refresh(profile, want, sizeof(want)) == 0 && want[0]) {
 		vinfo("profile %s: refresh = %s", profile, want);
-		set_rate(want);
+		apply_rate(want);
 	} else {
-		vinfo("profile %s: no refresh setting, leaving it alone", profile);
+		vinfo("profile %s: no refresh setting", profile);
+		apply_rate(NULL);
 	}
 }
 
@@ -252,6 +430,11 @@ watch(const char *conf, const char *out, const char *exec, int once, int dryrun)
 	else
 		die("neither DISPLAY nor WAYLAND_DISPLAY is set: run it in your session, or use --exec");
 	vinfo("backend: %s", backend_names[backend]);
+
+	if ((e = getenv("XDG_RUNTIME_DIR")) && *e)
+		snprintf(state_path, sizeof(state_path), "%s/powerprofile-refresh", e);
+	else
+		vinfo("XDG_RUNTIME_DIR is not set: rates will not be restored");
 
 	pfd[1].fd = -1;
 	if (backend == B_X11 && !dry) {

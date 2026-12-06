@@ -1,12 +1,15 @@
 #!/bin/sh
-# Sets the refresh rate of the internal panel, or of OUTPUT, through
-# wlr-randr: "max" or Hz, the closest mode at its current resolution.
-# Run by `powerprofile watch` on Wayland.
+# The refresh rate of the internal panel, or of OUTPUT, through wlr-randr,
+# for `powerprofile watch` on Wayland.
+#
+#   refresh-wlr --get [OUTPUT]   print "NAME RATE"
+#   refresh-wlr RATE [OUTPUT]    set max, min or the closest to RATE Hz, at the
+#                                current resolution; print the rate it is at
 set -e
 
 want=$1 output=${2:-}
 case $want in
-max) ;;
+--get|max|min) ;;
 ''|*[!0-9.]*) echo "refresh-wlr: bad refresh \"$want\"" >&2; exit 1 ;;
 esac
 
@@ -20,11 +23,22 @@ sel=$(wlr-randr --json | jq -r --arg want "$want" --arg out "$output" '
 	              else .name | test("^(eDP|LVDS|DSI)") end)][0] as $o
 	| select($o)
 	| first($o.modes[] | select(.current)) as $cur
-	| [$o.modes[] | select(.width == $cur.width and .height == $cur.height)] as $m
-	| (if $want == "max" then $m | max_by(.refresh)
-	   else $m | min_by(.refresh - ($want | tonumber) | fabs) end) as $best
-	| select(($best.refresh - $cur.refresh) | fabs > 0.5)
-	| "\($o.name) \($best.width)x\($best.height)@\($best.refresh)"')
+	| if $want == "--get" then "\($o.name) \($cur.refresh)" else
+		[$o.modes[] | select(.width == $cur.width and .height == $cur.height)] as $m
+		| (if $want == "max" then $m | max_by(.refresh)
+		   elif $want == "min" then $m | min_by(.refresh)
+		   else $m | min_by(.refresh - ($want | tonumber) | fabs) end) as $best
+		| "\($o.name) \($best.width)x\($best.height)@\($best.refresh) \($best.refresh) \(($best.refresh - $cur.refresh) | fabs > 0.5)"
+	  end')
 
 [ -n "$sel" ] || exit 0
-wlr-randr --output "${sel% *}" --mode "${sel#* }"
+if [ "$want" = --get ]; then
+	echo "$sel"
+	exit 0
+fi
+
+read -r name mode rate change <<EOF
+$sel
+EOF
+[ "$change" = false ] || wlr-randr --output "$name" --mode "$mode"
+echo "$rate"
