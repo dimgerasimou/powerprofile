@@ -77,7 +77,8 @@ which runs as you, in your session; see
 .TP
 .B status
 Print whether the AC adapter is online, the profile applied last, your choice
-("override") and the requested profile if any, the cpufreq driver and governor, and the live CPU and RAPL values.
+and the requested profile if any, the cpufreq driver and governor, and the
+live CPU and RAPL values.
 .B epp: n/a
 means this machine has no energy performance preference, which needs HWP
 (Intel Speed Shift); the governor and the energy performance bias are the
@@ -85,7 +86,29 @@ controls then. With an NVIDIA GPU, a last line shows its current core and
 memory clocks, or
 .B suspended
 when runtime power management has it off; it is not woken to ask. Needs no
-privileges. This is the default.
+privileges. This is the default. With
+.BR \-\-porcelain ,
+print the same as
+.IB key = value
+lines for scripts:
+.BR ac " (" yes " or " no ),
+.BR profile ,
+.BR choice ,
+.BR request ,
+.BR cpufreq ,
+.BR intel_pstate ,
+.BR governor ,
+.BR epp ,
+.BR epb ,
+.BR no_turbo ,
+.BR max_perf ,
+.BR pl1 " and " pl2
+(microwatts), then, with an NVIDIA GPU,
+.BR nvidia " (its PCI slot), " nvidia_state " (" active " or " suspended ),
+and while it is active and answers,
+.BR nvidia_core " and " nvidia_mem
+(MHz). A value that is unknown or none is empty. New keys may be added; these
+keep their names and meanings.
 .TP
 .B list
 Print the profile names, one per line, for completion and scripts.
@@ -132,6 +155,11 @@ is given.
 .SH OPTIONS
 Options may come before or after the command.
 .TP
+.B \-\-porcelain
+With
+.BR status :
+machine\-readable output, see above.
+.TP
 .B \-\-dry\-run
 Print what would be done and change nothing. Needs no privileges.
 .TP
@@ -153,7 +181,7 @@ Print a usage summary and exit.
 .SH WATCH
 .B powerprofile watch
 follows the profile recorded in
-.IR /run/powerprofile\-last
+.IR /run/powerprofile/last
 and sets the refresh rate from that profile's
 .B refresh
 setting, or from
@@ -247,9 +275,14 @@ Use this output instead of the internal panel.
 As above.
 
 .SH BEHAVIOUR
-Brightness is applied only when the profile changes, so applying the same
-profile again, for example after resume, does not undo a brightness you set
-by hand.
+A profile's
+.B brightness
+only dims: a screen that is already darker is left as it is. A profile without
+.B brightness
+puts back the value that the last dimming replaced, if the screen is still at
+the value set then; a brightness changed since, with the keys or otherwise, is
+kept. Both happen only when the profile changes, so applying the same profile
+again, for example after resume, changes nothing.
 
 .PP
 The firmware RAPL limits are read the first time
@@ -303,23 +336,35 @@ refuses a file that is not owned by root or that others can write, because
 .B run
 executes as root.
 .TP
-.I /run/powerprofile\-last
+.I /run/powerprofile/
+The state, which ends at reboot. The directory and its files are readable by
+all users.
+.TP
+.I /run/powerprofile/last
 The profile applied last.
 .TP
-.IR /run/powerprofile\-override\-ac ", " /run/powerprofile\-override\-bat
+.IR /run/powerprofile/choice\-ac ", " /run/powerprofile/choice\-bat
 Your choice for each power source.
 .TP
-.I /run/powerprofile\-request
+.I /run/powerprofile/request
 The requested profile.
 .TP
-.I /run/powerprofile\-lock
+.I /run/powerprofile/brightness
+The backlight device, the brightness set by the last dimming, and the one it
+replaced.
+.TP
+.I /run/powerprofile/lock
 Held while a profile is applied, so that runs do not overlap. A
 .B run
 command must therefore not wait for another
 .BR powerprofile .
 .TP
-.I /run/powerprofile\-rapl
+.I /run/powerprofile/rapl
 The firmware RAPL limits captured this boot.
+.TP
+.I $XDG_RUNTIME_DIR/powerprofile\-refresh
+.BR watch 's
+record of the refresh rate to put back.
 
 .SH EXAMPLES
 .PP

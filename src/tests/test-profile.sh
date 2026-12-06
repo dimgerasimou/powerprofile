@@ -186,7 +186,6 @@ kbd_backlight = 0
 run = echo bat >> $root/run.log
 
 [ac]
-brightness = 80
 charge_end = 80
 
 [gaming]
@@ -237,7 +236,7 @@ state() {
 		"$(val "$S/class/powercap/intel-rapl:0/constraint_0_power_limit_uw")" \
 		"$(val "$S/class/powercap/intel-rapl:0/constraint_1_power_limit_uw")" \
 		"$(val "$S/class/backlight/intel_backlight/brightness")"
-	printf 'last=%s override=%s' "$(val "$root/run/powerprofile-last")" \
+	printf 'last=%s override=%s' "$(val "$root/run/powerprofile/last")" \
 		"$(override)"
 }
 
@@ -259,9 +258,9 @@ plug()    { echo 1 > "$S/class/power_supply/ACAD/online"; }
 # the override of the power source in use
 override() {
 	if [ "$(cat "$S/class/power_supply/ACAD/online")" = 1 ]; then
-		val "$root/run/powerprofile-override-ac"
+		val "$root/run/powerprofile/choice-ac"
 	else
-		val "$root/run/powerprofile-override-bat"
+		val "$root/run/powerprofile/choice-bat"
 	fi
 }
 
@@ -296,7 +295,7 @@ expect "gaming is refused on battery" "1" "$?"
 plug
 pp auto >/dev/null 2>&1
 expect "plugging in restores firmware RAPL limits and applies ac" \
-	"epp=balance_performance no_turbo=0 max_perf=100 aspm=default PL1=45000000 PL2=109000000 bright=76800 | last=ac override=-" "$(state)"
+	"epp=balance_performance no_turbo=0 max_perf=100 aspm=default PL1=45000000 PL2=109000000 bright=77777 | last=ac override=-" "$(state)"
 expect "ac inherits the governor and epb from [default]" "gov=schedutil epb=normal" "$(cpustate)"
 expect "ac inherits [default], so super_battery is off again" \
 	"shift=comfort fan=auto boost=off super=off kbd=2 charge_end=80" "$(ecstate)"
@@ -304,14 +303,14 @@ expect "ac inherits [default], so super_battery is off again" \
 : > "$root/systemctl.log"
 pp set gaming >/dev/null 2>&1
 expect "gaming applies on AC, brightness untouched" \
-	"epp=performance no_turbo=0 max_perf=100 aspm=default PL1=45000000 PL2=109000000 bright=76800 | last=gaming override=gaming" "$(state)"
+	"epp=performance no_turbo=0 max_perf=100 aspm=default PL1=45000000 PL2=109000000 bright=77777 | last=gaming override=gaming" "$(state)"
 expect "gaming sets the performance governor and epb" "gov=performance epb=performance" "$(cpustate)"
 expect "gaming sets turbo shift mode and cooler boost" \
 	"shift=turbo fan=advanced boost=on super=off kbd=2 charge_end=80" "$(ecstate)"
 expect "gaming starts nvidia-powerd" "start --no-block nvidia-powerd" "$(val "$root/systemctl.log")"
 
 pp auto >/dev/null 2>&1
-expect "auto on AC keeps gaming" "gaming" "$(val "$root/run/powerprofile-last")"
+expect "auto on AC keeps gaming" "gaming" "$(val "$root/run/powerprofile/last")"
 
 # --- unplug ---
 battery
@@ -321,11 +320,11 @@ expect "unplugging restores the battery override" \
 
 plug
 pp auto >/dev/null 2>&1
-expect "replugging restores gaming" "gaming" "$(val "$root/run/powerprofile-last")"
+expect "replugging restores gaming" "gaming" "$(val "$root/run/powerprofile/last")"
 battery
 pp set bat >/dev/null 2>&1
 expect "choosing bat on battery keeps the AC choice" "bat gaming" \
-	"$(val "$root/run/powerprofile-override-bat") $(val "$root/run/powerprofile-override-ac")"
+	"$(val "$root/run/powerprofile/choice-bat") $(val "$root/run/powerprofile/choice-ac")"
 
 expect "leaving gaming puts the governor and epb back" "gov=schedutil epb=balance-power" "$(cpustate)"
 expect "leaving gaming turns cooler_boost off; charge_end, named by no default, is left alone" \
@@ -413,9 +412,9 @@ expect "--dry-run runs neither iw nor the modifying nmcli command" \
 	"-t -f DEVICE,CON-UUID device|0" "$(val "$root/nmcli.log")|$(wc -c < "$root/iw.log" | tr -d ' ')"
 
 # --- the user's choice, then a hook's request, then the default ---
-rm -f "$root"/run/powerprofile-override-* "$root/run/powerprofile-request"
-req() { val "$root/run/powerprofile-request"; }
-now() { val "$root/run/powerprofile-last"; }
+rm -f "$root"/run/powerprofile/choice-* "$root/run/powerprofile/request"
+req() { val "$root/run/powerprofile/request"; }
+now() { val "$root/run/powerprofile/last"; }
 run() { pp "$@" >/dev/null 2>&1; }
 
 plug
@@ -460,16 +459,17 @@ case $(pp --dry-run release gaming 2>&1) in
 *cooler_boost*) ok "ok    " "--dry-run release says what would apply" ;;
 *) ok "FAIL  " "--dry-run release printed nothing useful"; failures=$((failures + 1)) ;;
 esac
-echo removed-profile > "$root/run/powerprofile-request"
+echo removed-profile > "$root/run/powerprofile/request"
 run auto
 expect "a request the config no longer has is dropped" "ac -" "$(now) $(req)"
 run request nosuch
 expect "requesting an unknown profile is refused" "1" "$?"
 run request gaming
+expect "status --porcelain has the request" "request=gaming" \
+	"$(pp status --porcelain | grep '^request=')"
 case $(pp status 2>/dev/null) in
-*"override: none"*"
-request: gaming"*) ok "ok    " "status shows the request on its own line" ;;
-*) ok "FAIL  " "status request line"; failures=$((failures + 1)) ;;
+"ac: yes  profile: gaming  choice: none  request: gaming"*) ok "ok    " "status shows the request on the first line" ;;
+*) ok "FAIL  " "status first line"; failures=$((failures + 1)) ;;
 esac
 run release gaming
 
@@ -587,7 +587,7 @@ named() {
 }
 
 applied() {
-	printf 'last=%s override=%s' "$(val "$root/run/powerprofile-last")" \
+	printf 'last=%s override=%s' "$(val "$root/run/powerprofile/last")" \
 		"$(override)"
 }
 
@@ -733,10 +733,10 @@ watch() {
 }
 rates() { tr '\n' ',' < "$root/rates" | sed 's/,$//'; }
 
-echo bat > "$root/run/powerprofile-last"
+echo bat > "$root/run/powerprofile/last"
 watch --once --exec "$root/bin/rate" >/dev/null 2>&1
 expect "watch --exec gets the profile's rate" "60" "$(rates)"
-echo ac > "$root/run/powerprofile-last"
+echo ac > "$root/run/powerprofile/last"
 watch --once --exec "$root/bin/rate" --output DP-1 >/dev/null 2>&1
 expect "...or [default]'s, and the output" "max DP-1" "$(rates)"
 watch --once >/dev/null 2>&1
@@ -757,9 +757,9 @@ env -u DISPLAY -u WAYLAND_DISPLAY "$root/powerprofile" --config "$root/watch.con
 	watch --exec "$root/bin/rate" >/dev/null 2>&1 &
 wpid=$!
 sleep 1
-echo bat > "$root/run/powerprofile-last"; sleep 1
-echo bat > "$root/run/powerprofile-last"; sleep 1
-echo ac > "$root/run/powerprofile-last"; sleep 1
+echo bat > "$root/run/powerprofile/last"; sleep 1
+echo bat > "$root/run/powerprofile/last"; sleep 1
+echo ac > "$root/run/powerprofile/last"; sleep 1
 kill "$wpid"; wait "$wpid" 2>/dev/null
 expect "watch follows profile changes, not rewrites" "max,60,max" "$(rates)"
 
@@ -784,7 +784,7 @@ printf '[bat]\nrefresh = 60\n[ac]\nepp = power\n[saver]\nrefresh = min\n[gaming]
 	> "$root/restore.conf"
 
 w() {
-	echo "$1" > "$root/run/powerprofile-last"
+	echo "$1" > "$root/run/powerprofile/last"
 	env -u DISPLAY WAYLAND_DISPLAY=wayland-9 XDG_RUNTIME_DIR=$root/xdg PANEL_FILE=$root/panel \
 		"$root/powerprofile" --config "$root/restore.conf" watch --once >/dev/null 2>&1
 }
@@ -811,21 +811,62 @@ panel 60.003; w gaming; w ac
 expect "an explicit max is undone too" "60.003 -" "$(at) $(saved)"
 panel 144.028; w ac
 expect "nothing to put back: left alone" "144.028 -" "$(at) $(saved)"
-echo bat > "$root/run/powerprofile-last"
+echo bat > "$root/run/powerprofile/last"
 env -u DISPLAY -u XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-9 PANEL_FILE=$root/panel \
 	"$root/powerprofile" --config "$root/restore.conf" watch --once >/dev/null 2>&1
-echo ac > "$root/run/powerprofile-last"
+echo ac > "$root/run/powerprofile/last"
 env -u DISPLAY -u XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-9 PANEL_FILE=$root/panel \
 	"$root/powerprofile" --config "$root/restore.conf" watch --once >/dev/null 2>&1
 expect "without XDG_RUNTIME_DIR nothing is put back" "60.003" "$(at)"
 : > "$root/rates"
-echo ac > "$root/run/powerprofile-last"
+echo ac > "$root/run/powerprofile/last"
 env -u DISPLAY -u WAYLAND_DISPLAY "$root/powerprofile" --config "$root/restore.conf" \
 	watch --once --exec "$root/bin/rate" >/dev/null 2>&1
 expect "--exec is not asked to put anything back" "" "$(rates)"
 printf '[bat]\nrefresh = min\n[ac]\nrefresh = max\n' > "$root/min.conf"
 "$root/powerprofile" --config "$root/min.conf" list >/dev/null 2>&1
 expect "refresh takes min" "0" "$?"
+
+# --- status --porcelain ---
+out=$(pp status --porcelain)
+expect "porcelain: one key=value per line" "" "$(printf '%s\n' "$out" | grep -v '^[a-z0-9_]*=')"
+expect "porcelain: the keys, in order" \
+	"ac profile choice request cpufreq intel_pstate governor epp epb no_turbo max_perf pl1 pl2" \
+	"$(printf '%s\n' "$out" | grep -v '^nvidia' | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
+expect "porcelain: none is empty" "request=" "$(printf '%s\n' "$out" | grep '^request=')"
+pp auto --porcelain >/dev/null 2>&1
+expect "--porcelain is only for status" "1" "$?"
+
+# --- brightness: profiles only dim, and a profile without it puts it back ---
+bfile=$S/class/backlight/intel_backlight/brightness
+printf '[bat]\nbrightness = 40\n[ac]\nepp = power\n[saver]\nonly = bat\nbrightness = 20\n' \
+	> "$root/bright.conf"
+b() { "$root/powerprofile" --config "$root/bright.conf" "$@" >/dev/null 2>&1; }
+bright() { echo "$(cat "$bfile") $(val "$root/run/powerprofile/brightness")"; }
+rm -f "$root/run/powerprofile/last" "$root/run/powerprofile/brightness" \
+	"$root"/run/powerprofile/choice-*
+
+plug; echo 90000 > "$bfile"; b auto
+battery; b auto
+expect "unplugging dims, remembering the brightness" "38400 intel_backlight 38400 90000" "$(bright)"
+plug; b auto
+expect "plugging in puts it back" "90000 -" "$(bright)"
+echo 30000 > "$bfile"; battery; b auto
+expect "a darker screen is not brightened" "30000 -" "$(bright)"
+plug; b auto
+expect "...and nothing is put back" "30000 -" "$(bright)"
+echo 90000 > "$bfile"; battery; b auto; b set saver
+expect "a dimmer profile keeps the first brightness" "19200 intel_backlight 19200 90000" "$(bright)"
+b reset; b reset
+expect "...also through a brighter one" "19200 intel_backlight 19200 90000" "$(bright)"
+plug; b auto
+expect "...which is the one put back" "90000 -" "$(bright)"
+battery; b auto; echo 50000 > "$bfile"; plug; b auto
+expect "a brightness set by hand since is kept" "50000 -" "$(bright)"
+battery; b auto; b --dry-run set saver; plug; b --dry-run auto
+expect "--dry-run neither dims nor puts back" "38400 intel_backlight 38400 50000" "$(bright)"
+b auto
+expect "...then a real run does" "50000 -" "$(bright)"
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures test(s) failed"

@@ -17,8 +17,9 @@
 #define CONF_PATH "/etc/powerprofile.conf"
 #endif
 
-/* The profile applied last; `powerprofile watch` follows it. */
-#define LAST_PATH RUNDIR "/powerprofile-last"
+/* Root's state, readable by all: `powerprofile watch` follows LAST_PATH. */
+#define STATEDIR  RUNDIR "/powerprofile"
+#define LAST_PATH STATEDIR "/last"
 
 extern int verbose;
 

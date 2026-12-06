@@ -18,7 +18,7 @@ Written for an MSI GL66 (i7-11800H, RTX 3060). No daemon, no D-Bus.
   through NVML, brightness. They never touch the display.
 - **`powerprofile watch`** runs as you, in your session, and sets the
   refresh rate of the internal panel from the profile recorded in
-  `/run/powerprofile-last`: through XRandR on X11, through `wlr-randr` on
+  `/run/powerprofile/last`: through XRandR on X11, through `wlr-randr` on
   Wayland, or through a command of your own with `--exec`.
 
 The two halves share only the config file and that state file, so `watch`
@@ -85,6 +85,7 @@ does it when the AC adapter is plugged or unplugged.
 
 ```
 powerprofile                    # status (default)
+powerprofile status --porcelain # the same as key=value lines, for scripts
 powerprofile list               # the profile names
 powerprofile auto               # your choice, else the request, else on_battery or on_ac
 powerprofile set gaming         # choose a profile for this power source
@@ -133,7 +134,7 @@ its section and key.
 | `nvidia_powerd` | `on` / `off`, Dynamic Boost; needs firmware support, see Notes |
 | `gpu_clock`, `mem_clock` | NVIDIA core / memory clock lock: `MIN-MAX` MHz (`MAX` may be `max`), one clock to fix it, or `auto`; see Notes |
 | `wifi_powersave` | `on` / `off`, every wireless interface |
-| `brightness` | 1-100, % of max |
+| `brightness` | 1-100, % of max, at most: only dims; unset puts back what it dimmed |
 | `refresh` | Hz (the closest), `max` or `min`, applied by `powerprofile watch`; unset puts back the rate it replaced |
 | `only` | `ac` or `bat`: usable on that power source only |
 | `run` | extra shell command, runs as root |
@@ -151,8 +152,13 @@ each profile listing only its differences.
   (`set`, until `reset`), the requested profile (`request`, until
   `release`), the `on_ac` or `on_battery` profile. Each source keeps its own
   choice, and choosing a default counts. Choices and requests end at reboot.
-- Brightness is applied only when the profile changes, so re-applying it
-  after resume never undoes a brightness you set by hand.
+- `brightness` only dims a brighter screen. A profile without it puts back
+  the brightness the last dimming replaced, if the screen is still at the
+  value set then; one changed since with the keys is kept. Both happen only
+  when the profile changes, so re-applying it after resume changes nothing.
+- The state is in `/run/powerprofile/`, readable by all, and ends at reboot.
+  Scripts should read `powerprofile status --porcelain` rather than those
+  files.
 - The firmware RAPL limits are read the first time the tool runs after boot
   and restored whenever a profile leaves `pl1`/`pl2` empty.
 - Wi-Fi power saving is set on every wireless interface, found in sysfs, so
@@ -186,7 +192,7 @@ make test
 
 Runs the attribute-table tests, then builds `powerprofile` against a
 synthetic sysfs tree with a fake msi-ec, NVML, `iw`, `nmcli` and `systemctl`,
-and walks it through battery, AC, overrides, EC writes, Wi-Fi, GPU clock
+and walks it through battery, AC, choices, brightness, EC writes, Wi-Fi, GPU clock
 locks, dry runs, config errors and `watch` under ASan/UBSan, then the Wayland
 helper against a fake `wlr-randr`. Nothing touches the real machine. `make debug`
 builds with the sanitizers and `-fanalyzer`.

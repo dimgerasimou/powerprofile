@@ -200,8 +200,13 @@ Wi\-Fi power saving, on every wireless interface, applied with
 and kept on the NetworkManager connection for later reconnects.
 .TP
 .B brightness
-Screen brightness, as a percentage from 1 to 100 of the maximum. Applied
-when the profile changes.
+Screen brightness at most, as a percentage from 1 to 100 of the maximum:
+a brighter screen is dimmed to it, a darker one is left alone. Applied when
+the profile changes. A profile without it, and a
+.B [default]
+without it, puts back the brightness that an earlier profile dimmed, if the
+screen is still at the value set then; see
+.BR powerprofile (1).
 .TP
 .B refresh
 Display refresh rate: a number in Hz for the closest,

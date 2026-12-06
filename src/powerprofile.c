@@ -55,11 +55,12 @@
 #endif
 
 /* the user's choice, one per power source, and the one a hook asks for */
-#define OVERRIDE(ac)   ((ac) ? RUNDIR "/powerprofile-override-ac" \
-                             : RUNDIR "/powerprofile-override-bat")
-#define REQUEST_PATH   RUNDIR "/powerprofile-request"
-#define RAPL_SAVE_PATH RUNDIR "/powerprofile-rapl"
-#define LOCK_PATH      RUNDIR "/powerprofile-lock"
+#define CHOICE(ac)     ((ac) ? STATEDIR "/choice-ac" : STATEDIR "/choice-bat")
+#define REQUEST_PATH   STATEDIR "/request"
+#define RAPL_SAVE_PATH STATEDIR "/rapl"
+#define LOCK_PATH      STATEDIR "/lock"
+/* the backlight device, the brightness set here, and the one it replaced */
+#define BRIGHT_PATH    STATEDIR "/brightness"
 
 #define CPU_EPP      SYSFS "/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference"
 #define CPU0_EPP     SYSFS "/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"
@@ -107,6 +108,7 @@ enum {
 	OPT_ONCE,
 	OPT_OUTPUT,
 	OPT_EXEC,
+	OPT_PORCELAIN,
 	OPT_VERBOSE,
 	OPT_VERSION,
 	OPT_HELP,
@@ -119,6 +121,7 @@ typedef struct {
 	const char *output;  /* watch --output */
 	const char *exec;    /* watch --exec */
 	int once;            /* watch --once */
+	int porcelain;       /* status --porcelain */
 } Options;
 
 static const struct {
@@ -238,7 +241,8 @@ static void        take_lock(void);
 static void        load_name(const char *path, char *buf, size_t bufsz);
 static void        rapl_defaults(char *pl1, char *pl2);
 static const char *limit(const char *watts, const char *def, char *buf, size_t bufsz);
-static void        set_brightness(const char *pct);
+static int         backlight_dev(char *dev, size_t devsz, long *max);
+static void        apply_brightness(const char *pct);
 static int         word_in(const char *list, const char *word);
 static size_t      wr_glob(const char *pattern, const char *val);
 static void        apply_cpu(const Profile *p);
@@ -248,7 +252,7 @@ static void        apply_gpu(const Profile *p);
 static void        nm_uuid(const char *list, const char *ifname, char *uuid, size_t uuidsz);
 static void        apply_wifi(int on);
 static void        apply(const Profile *p, int first);
-static int         action_status(void);
+static int         action_status(int porcelain);
 static int         action_list(void);
 static int         action_apply(const Options *o);
 static void        usage(void);
@@ -748,22 +752,22 @@ limit(const char *watts, const char *def, char *buf, size_t bufsz)
 	return buf;
 }
 
-static void
-set_brightness(const char *pct)
+/* The backlight device and its max_brightness. */
+static int
+backlight_dev(char *dev, size_t devsz, long *max)
 {
-	char dev[256], path[320], buf[32], val[32];
+	char path[320], buf[32];
 	const struct dirent *de;
 	DIR *d;
-	long max = 0, want = atol(pct), v;
 
-	snprintf(dev, sizeof(dev), "%s", backlight);
+	snprintf(dev, devsz, "%s", backlight);
 
 	/* No `backlight =` in the config: take the first device. */
 	if (!dev[0] && (d = opendir(BACKLIGHT))) {
 		while ((de = readdir(d))) {
 			if (de->d_name[0] == '.')
 				continue;
-			snprintf(dev, sizeof(dev), "%s", de->d_name);
+			snprintf(dev, devsz, "%s", de->d_name);
 			break;
 		}
 		closedir(d);
@@ -771,21 +775,68 @@ set_brightness(const char *pct)
 
 	if (!dev[0]) {
 		warn("no backlight device found");
-		return;
+		return -1;
 	}
 
 	snprintf(path, sizeof(path), BACKLIGHT "/%s/max_brightness", dev);
-	if (readfile(path, buf, sizeof(buf)) < 0 || (max = atol(buf)) <= 0) {
+	if (readfile(path, buf, sizeof(buf)) < 0 || (*max = atol(buf)) <= 0) {
+		warn("cannot read %s", path);
+		return -1;
+	}
+
+	return 0;
+}
+
+/* Dims to `pct` if brighter, remembering the value it replaced; NULL puts
+ * that back, if the screen is still at the value set here. A brightness
+ * changed since, with the keys or otherwise, wins.
+ */
+static void
+apply_brightness(const char *pct)
+{
+	char dev[256], sdev[256], path[320], buf[32], val[32], rec[320];
+	long max, now, want, set = 0, saved = 0;
+	int ours;
+
+	if (backlight_dev(dev, sizeof(dev), &max) < 0)
+		return;
+
+	snprintf(path, sizeof(path), BACKLIGHT "/%s/brightness", dev);
+	if (readfile(path, buf, sizeof(buf)) < 0) {
 		warn("cannot read %s", path);
 		return;
 	}
+	now = atol(buf);
 
-	if ((v = max * want / 100) < 1)
-		v = 1;
+	ours = readfile(BRIGHT_PATH, rec, sizeof(rec)) == 0
+	       && sscanf(rec, "%255s %ld %ld", sdev, &set, &saved) == 3
+	       && strcmp(sdev, dev) == 0 && now == set;
 
-	snprintf(val, sizeof(val), "%ld", v);
-	snprintf(path, sizeof(path), BACKLIGHT "/%s/brightness", dev);
-	wr(path, val);
+	if (!pct) {
+		if (ours) {
+			vinfo("brightness: putting back %ld", saved);
+			snprintf(val, sizeof(val), "%ld", saved);
+			wr(path, val);
+		}
+		save(BRIGHT_PATH, NULL);
+		return;
+	}
+
+	if ((want = max * atol(pct) / 100) < 1)
+		want = 1;
+	if (!ours)
+		saved = now;
+
+	if (now > want) {
+		snprintf(val, sizeof(val), "%ld", want);
+		wr(path, val);
+		snprintf(rec, sizeof(rec), "%s %ld %ld", dev, want, saved);
+		save(BRIGHT_PATH, rec);
+	} else {
+		vinfo("brightness: %ld is already at most %s%%", now, pct);
+		if (!ours)
+			save(BRIGHT_PATH, NULL);
+	}
 }
 
 /* Is `word` one of the whitespace-separated words of `list`? */
@@ -1108,7 +1159,9 @@ apply_wifi(int on)
 	}
 }
 
-/* first: the profile just changed, so brightness may be applied. */
+/* first: the profile just changed, so brightness may be dimmed or put
+ * back.
+ */
 static void
 apply(const Profile *p, int first)
 {
@@ -1128,65 +1181,78 @@ apply(const Profile *p, int first)
 
 	run_shell(p->run);
 
-	if (first && p->brightness[0])
-		set_brightness(p->brightness);
+	if (first)
+		apply_brightness(p->brightness[0] ? p->brightness : NULL);
 
 	save(LAST_PATH, p->name);
 	vinfo("applied profile %s", p->name);
 }
 
 static int
-action_status(void)
+action_status(int porcelain)
 {
-	char ov[32], req[32], last[32], drv[64], mode[32], gov[32], epp[64], epb[32];
-	char nt[16], mp[16], p1[32], p2[32], slot[32], err[160];
-	unsigned core, mem;
+	char choice[32] = "", req[32] = "", last[32] = "", drv[64] = "", mode[32] = "";
+	char gov[32] = "", epp[64] = "", epb[32] = "", nt[16] = "", mp[16] = "";
+	char p1[32] = "", p2[32] = "", slot[32], err[160];
+	unsigned core = 0, mem = 0;
+	int ac = ac_online(), gpu = -1; /* -1 none, 0 suspended, 1 clocks, 2 no clocks */
 
-	if (readfile(CPU0_DRIVER, drv, sizeof(drv)) < 0)
-		snprintf(drv, sizeof(drv), "unknown");
-	if (readfile(PSTATE_MODE, mode, sizeof(mode)) < 0)
-		snprintf(mode, sizeof(mode), "n/a");
-	if (readfile(CPU0_GOV, gov, sizeof(gov)) < 0)
-		snprintf(gov, sizeof(gov), "n/a");
-	if (readfile(CPU0_EPP, epp, sizeof(epp)) < 0)
-		snprintf(epp, sizeof(epp), "n/a");
-	if (readfile(CPU0_EPB, epb, sizeof(epb)) < 0)
-		snprintf(epb, sizeof(epb), "n/a");
+	readfile(CPU0_DRIVER, drv, sizeof(drv));
+	readfile(PSTATE_MODE, mode, sizeof(mode));
+	readfile(CPU0_GOV, gov, sizeof(gov));
+	readfile(CPU0_EPP, epp, sizeof(epp));
+	readfile(CPU0_EPB, epb, sizeof(epb));
 	readfile(NO_TURBO, nt, sizeof(nt));
 	readfile(MAX_PERF, mp, sizeof(mp));
 	readfile(RAPL_PL1, p1, sizeof(p1));
 	readfile(RAPL_PL2, p2, sizeof(p2));
-
-	if (readfile(OVERRIDE(ac_online()), ov, sizeof(ov)) < 0)
-		snprintf(ov, sizeof(ov), "none");
-	if (readfile(REQUEST_PATH, req, sizeof(req)) < 0)
-		snprintf(req, sizeof(req), "none");
-	if (readfile(LAST_PATH, last, sizeof(last)) < 0)
-		snprintf(last, sizeof(last), "none");
-
-	printf("ac: %s  profile: %s  override: %s\n"
-	       "cpufreq: %s  intel_pstate: %s  governor: %s\n"
-	       "epp: %s  epb: %s  no_turbo: %s  max_perf: %s%%  PL1: %s  PL2: %s\n",
-	       ac_online() ? "yes" : "no", last, ov, drv, mode, gov, epp, epb, nt, mp,
-	       p1, p2);
-
-	/* kept off the first line, which scripts parse */
-	printf("request: %s\n", req);
+	readfile(CHOICE(ac), choice, sizeof(choice));
+	readfile(REQUEST_PATH, req, sizeof(req));
+	readfile(LAST_PATH, last, sizeof(last));
 
 	/* only a GPU that is already awake is asked, so this never wakes it */
+	err[0] = '\0';
 	if (gpu_find(slot, sizeof(slot)) == 0) {
 		if (!gpu_awake(slot)) {
-			printf("nvidia: %s suspended\n", slot);
+			gpu = 0;
 		} else if (gpu_open(slot, err, sizeof(err)) == 0) {
-			if (gpu_clock(GPU_CORE, &core) == 0 && gpu_clock(GPU_MEM, &mem) == 0)
-				printf("nvidia: %s  core: %u MHz  mem: %u MHz\n", slot, core, mem);
-			else
-				printf("nvidia: %s  clocks: n/a\n", slot);
+			gpu = gpu_clock(GPU_CORE, &core) == 0 && gpu_clock(GPU_MEM, &mem) == 0 ? 1 : 2;
 			gpu_close();
 		} else {
-			printf("nvidia: %s  clocks: n/a (%s)\n", slot, err);
+			gpu = 2;
 		}
 	}
+
+	/* key=value, one per line, empty when unknown; for scripts */
+	if (porcelain) {
+		printf("ac=%s\nprofile=%s\nchoice=%s\nrequest=%s\n"
+		       "cpufreq=%s\nintel_pstate=%s\ngovernor=%s\nepp=%s\nepb=%s\n"
+		       "no_turbo=%s\nmax_perf=%s\npl1=%s\npl2=%s\n",
+		       ac ? "yes" : "no", last, choice, req, drv, mode, gov, epp, epb,
+		       nt, mp, p1, p2);
+		if (gpu >= 0)
+			printf("nvidia=%s\nnvidia_state=%s\n", slot, gpu ? "active" : "suspended");
+		if (gpu == 1)
+			printf("nvidia_core=%u\nnvidia_mem=%u\n", core, mem);
+		return 0;
+	}
+
+#define OR(s, d) ((s)[0] ? (s) : (d))
+	printf("ac: %s  profile: %s  choice: %s  request: %s\n"
+	       "cpufreq: %s  intel_pstate: %s  governor: %s\n"
+	       "epp: %s  epb: %s  no_turbo: %s  max_perf: %s%%  PL1: %s  PL2: %s\n",
+	       ac ? "yes" : "no", OR(last, "none"), OR(choice, "none"), OR(req, "none"),
+	       OR(drv, "unknown"), OR(mode, "n/a"), OR(gov, "n/a"), OR(epp, "n/a"),
+	       OR(epb, "n/a"), nt, mp, p1, p2);
+#undef OR
+
+	if (gpu == 0)
+		printf("nvidia: %s suspended\n", slot);
+	else if (gpu == 1)
+		printf("nvidia: %s  core: %u MHz  mem: %u MHz\n", slot, core, mem);
+	else if (gpu == 2)
+		printf("nvidia: %s  clocks: n/a%s%s%s\n", slot, err[0] ? " (" : "", err,
+		       err[0] ? ")" : "");
 
 	return 0;
 }
@@ -1227,11 +1293,16 @@ action_apply(const Options *o)
 	if (REQUIRE_ROOT && !dry && geteuid() != 0)
 		die("must run as root (use sudo)");
 
-	if (!dry)
+	if (!dry) {
+		if (mkdir(STATEDIR, 0755) == 0)
+			chmod(STATEDIR, 0755); /* whatever the umask: watch reads it */
+		else if (errno != EEXIST)
+			die("%s:", STATEDIR);
 		take_lock();
+	}
 
 	ac = ac_online();
-	load_name(OVERRIDE(ac), choice, sizeof(choice));
+	load_name(CHOICE(ac), choice, sizeof(choice));
 	load_name(REQUEST_PATH, req, sizeof(req));
 
 	switch (o->a) {
@@ -1262,7 +1333,7 @@ action_apply(const Options *o)
 	if (req[0] && !find(req))
 		req[0] = '\0';
 
-	save(OVERRIDE(ac), choice[0] ? choice : NULL);
+	save(CHOICE(ac), choice[0] ? choice : NULL);
 	save(REQUEST_PATH, req[0] ? req : NULL);
 
 	if (choice[0])
@@ -1296,6 +1367,7 @@ usage(void)
 	      "                  each profile as it is applied\n"
 	      "\n"
 	      "Options:\n"
+	      "  --porcelain     With status: key=value lines, for scripts\n"
 	      "  --dry-run       Print what would be done, change nothing\n"
 	      "  --config FILE   Read FILE instead of " CONF_PATH "\n"
 	      "  --verbose       Log what is being done to stderr\n"
@@ -1323,6 +1395,7 @@ options_parse(Options *o, int argc, char *argv[])
 	o->output = NULL;
 	o->exec = NULL;
 	o->once = 0;
+	o->porcelain = 0;
 
 	struct option longopts[] = {
 		{ "dry-run", no_argument,       0, OPT_DRYRUN  },
@@ -1330,6 +1403,7 @@ options_parse(Options *o, int argc, char *argv[])
 		{ "once",    no_argument,       0, OPT_ONCE    },
 		{ "output",  required_argument, 0, OPT_OUTPUT  },
 		{ "exec",    required_argument, 0, OPT_EXEC    },
+		{ "porcelain", no_argument,     0, OPT_PORCELAIN },
 		{ "verbose", no_argument,       0, OPT_VERBOSE },
 		{ "version", no_argument,       0, OPT_VERSION },
 		{ "help",    no_argument,       0, OPT_HELP    },
@@ -1357,6 +1431,10 @@ options_parse(Options *o, int argc, char *argv[])
 
 		case OPT_EXEC:
 			o->exec = optarg;
+			break;
+
+		case OPT_PORCELAIN:
+			o->porcelain = 1;
 			break;
 
 		case OPT_VERBOSE:
@@ -1398,6 +1476,8 @@ options_parse(Options *o, int argc, char *argv[])
 
 	if (o->a != WATCH && (o->once || o->output || o->exec))
 		argerr("--once, --output and --exec are for watch");
+	if (o->a != STATUS && o->porcelain)
+		argerr("--porcelain is for status");
 }
 
 int
@@ -1410,7 +1490,7 @@ main(int argc, char *argv[])
 	options_parse(&o, argc, argv);
 
 	if (o.a == STATUS)
-		return action_status();
+		return action_status(o.porcelain);
 
 	if (o.a == WATCH)
 		return watch(o.config ? o.config : CONF_PATH, o.output, o.exec, o.once, dry);
