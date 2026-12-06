@@ -219,7 +219,8 @@ conf=$root/powerprofile.conf
 $CC ${CFLAGS:--O0} -DVERSION='"test"' -DSYSFS="\"$S\"" -DRUNDIR="\"$root/run\"" \
 	-DREQUIRE_ROOT=0 -DEC_PLATFORM_DIR="\"$ec\"" -DLIBEXECDIR="\"$root/libexec\"" \
 	-DEC_SUPPLY_DIR="\"$S/class/power_supply\"" -DNVML_LIB="\"$root/libnvidia-ml.so.1\"" \
-	-I"$src" -o "$root/powerprofile" "$src/powerprofile.c" "$src/watch.c" "$src/x11.c" \
+	-DCONF_PATH="\"$conf\"" -I"$src" -o "$root/powerprofile" "$src/powerprofile.c" \
+	"$src/serve.c" "$src/watch.c" "$src/x11.c" \
 	"$src/ec.c" "$src/gpu.c" "$src/ini.c" "$src/utils.c" -ldl \
 	|| { ok "FAIL  " "build"; exit 1; }
 
@@ -867,6 +868,93 @@ battery; b auto; b --dry-run set saver; plug; b --dry-run auto
 expect "--dry-run neither dims nor puts back" "38400 intel_backlight 38400 50000" "$(bright)"
 b auto
 expect "...then a real run does" "50000 -" "$(bright)"
+
+# --- requests through the socket ---
+if command -v python3 >/dev/null; then
+	sock=$root/run/powerprofile.sock
+	: > "$root/serve.log"
+	python3 "$(dirname "$0")/fake-socket.py" "$sock" "$root/powerprofile" "$root/serve.log" \
+		> "$root/fake-socket.out" 2>&1 &
+	spid=$!
+	i=0
+	while ! grep -q ready "$root/fake-socket.out" 2>/dev/null && [ "$i" -lt 50 ]; do
+		sleep 0.1; i=$((i + 1))
+	done
+
+	rp() { POWERPROFILE_TEST_REMOTE=1 "$root/powerprofile" "$@"; }
+	# send LINE: what the server answers a raw request
+	send() {
+		printf '%s' "$1" | python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall(sys.stdin.buffer.read()); s.shutdown(socket.SHUT_WR)
+out = b""
+while True:
+    b = s.recv(4096)
+    if not b: break
+    out += b
+sys.stdout.write(out.decode().replace("\x1f", "^"))' "$sock"
+	}
+
+	plug; rp reset >/dev/null 2>&1; rp auto >/dev/null 2>&1
+	rp set gaming >/dev/null 2>&1
+	expect "set through the socket" "0 gaming gaming" "$? $(now) $(override)"
+	rp reset >/dev/null 2>&1
+	expect "reset through the socket" "ac -" "$(now) $(override)"
+	rp request gaming >/dev/null 2>&1; rp release gaming >/dev/null 2>&1
+	expect "request and release through the socket" "ac -" "$(now) $(req)"
+	out=$(rp set nosuch 2>&1)
+	expect "an error comes back, with its status" "1 powerprofile: no such profile \"nosuch\"" "$? $out"
+	battery; out=$(rp set gaming 2>&1); st=$?; plug
+	expect "a refused profile comes back too" "1 powerprofile: gaming is for AC power" "$st $out"
+	rp --verbose auto 2>&1 | grep -q "applied profile ac"
+	expect "--verbose is passed on" "0" "$?"
+	rp --config "$conf" auto >/dev/null 2>&1
+	expect "--config is not sent" "1" "$?"
+	expect "status stays local" "0" "$(rp status >/dev/null 2>&1; echo $?)"
+	grep -q "uid [0-9]*: request gaming" "$root/serve.log"
+	expect "the server logs who asked" "0" "$?"
+
+	expect "list is not served" "powerprofile: not a command the socket takes
+^status 2" "$(send 'list
+')"
+	expect "neither is serve" "powerprofile: not a command the socket takes
+^status 2" "$(send 'serve
+')"
+	expect "set needs a name" "powerprofile: needs a profile name
+^status 2" "$(send 'set
+')"
+	expect "auto takes none" "powerprofile: takes no profile name
+^status 2" "$(send 'auto gaming
+')"
+	expect "no options" "powerprofile: malformed request
+^status 2" "$(send '--config /tmp/x
+')"
+	expect "no path characters" "powerprofile: malformed request
+^status 2" "$(send 'set ../etc
+')"
+	expect "no extra words" "powerprofile: malformed request
+^status 2" "$(send 'set a b
+')"
+	expect "a long request is refused" "powerprofile: malformed request
+^status 2" "$(send "set $(printf '%080d' 0)
+")"
+	expect "an unterminated request is refused" "powerprofile: malformed request
+^status 2" "$(send 'auto')"
+	expect "an empty request is refused" "powerprofile: malformed request
+^status 2" "$(send '
+')"
+
+	kill "$spid"; wait "$spid" 2>/dev/null
+	rm -f "$sock"
+	out=$(rp auto 2>&1)
+	expect "without the socket, it says what to do" \
+		"1 powerprofile: needs root: use sudo, or enable powerprofile.socket" "$? $out"
+	"$root/powerprofile" serve </dev/null >/dev/null 2>&1
+	expect "serve refuses anything but a connection" "1" "$?"
+else
+	echo "skip  socket tests: python3 is not installed"
+fi
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures test(s) failed"

@@ -21,6 +21,9 @@
 #define STATEDIR  RUNDIR "/powerprofile"
 #define LAST_PATH STATEDIR "/last"
 
+/* Where users without root send their requests; see serve.c. */
+#define SOCKET_PATH RUNDIR "/powerprofile.sock"
+
 extern int verbose;
 
 void set_name(const char *name);

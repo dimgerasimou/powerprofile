@@ -1,0 +1,20 @@
+[Unit]
+Description=Apply a power profile requested through the socket
+Documentation=man:powerprofile(1) man:powerprofile.conf(5)
+
+[Service]
+ExecStart=@BINDIR@/powerprofile serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60
+
+# as powerprofile.service
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

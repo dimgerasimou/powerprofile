@@ -1,7 +1,7 @@
 # powerprofile
 # See LICENSE file for copyright and license details.
 
-VERSION  ?= 0.2.0
+VERSION  ?= 0.3.0
 CC       ?= cc
 
 CFLAGS ?= -Os
@@ -49,6 +49,9 @@ ZSHCOMPDIR  ?= ${PREFIX}/share/zsh/site-functions
 FISHCOMPDIR ?= ${PREFIX}/share/fish/vendor_completions.d
 LIBEXECDIR  ?= ${PREFIX}/libexec
 
+# who may change profiles without root, through powerprofile.socket
+SOCKETGROUP ?= wheel
+
 CPPFLAGS += -DLIBEXECDIR=\"$(LIBEXECDIR)\"
 
 SRCDIR   := src
@@ -59,7 +62,7 @@ DOCDIR   := docs
 
 BIN := powerprofile
 
-SRCS := powerprofile.c watch.c x11.c ec.c gpu.c ini.c utils.c
+SRCS := powerprofile.c serve.c watch.c x11.c ec.c gpu.c ini.c utils.c
 OBJS := $(SRCS:%.c=$(OBJDIR)/%.o)
 DEPS := $(OBJS:.o=.d)
 
@@ -111,13 +114,18 @@ install: all
 	@sed -e "s/VERSION/$(VERSION)/g" -e "s|@LIBEXECDIR@|$(LIBEXECDIR)|g" < $(DOCDIR)/$(BIN).1 > $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1
 	@sed "s/VERSION/$(VERSION)/g" < $(DOCDIR)/$(BIN).conf.5 > $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
 	@chmod 644 $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
-	@$(PRINTF) "$(COLOR_CYAN)Installing systemd unit and udev rule at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(SYSTEMDDIR)"
+	@$(PRINTF) "$(COLOR_CYAN)Installing systemd units and udev rule at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(SYSTEMDDIR)"
 	@install -d $(DESTDIR)$(SYSTEMDDIR) $(DESTDIR)$(UDEVDIR)
 	@sed "s|@BINDIR@|$(PREFIX)/bin|g" < systemd/$(BIN).service \
 		> $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service
+	@sed -e "s|@BINDIR@|$(PREFIX)/bin|g" < systemd/$(BIN)@.service \
+		> $(DESTDIR)$(SYSTEMDDIR)/$(BIN)@.service
+	@sed -e "s|@SOCKETGROUP@|$(SOCKETGROUP)|g" < systemd/$(BIN).socket \
+		> $(DESTDIR)$(SYSTEMDDIR)/$(BIN).socket
 	@sed "s|@BINDIR@|$(PREFIX)/bin|g" < udev/99-$(BIN).rules \
 		> $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
-	@chmod 644 $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
+	@chmod 644 $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(SYSTEMDDIR)/$(BIN)@.service \
+		$(DESTDIR)$(SYSTEMDDIR)/$(BIN).socket $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
 	@$(PRINTF) "$(COLOR_CYAN)Installing config at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(SYSCONFDIR)/$(BIN).conf"
 	@test -e $(DESTDIR)$(SYSCONFDIR)/$(BIN).conf \
 		|| install -Dm644 conf/$(BIN).conf $(DESTDIR)$(SYSCONFDIR)/$(BIN).conf
@@ -126,7 +134,7 @@ install: all
 	@install -Dm644 completions/$(BIN).fish $(DESTDIR)$(FISHCOMPDIR)/$(BIN).fish
 	@$(PRINTF) "\n$(COLOR_GREEN)Installed.$(COLOR_RESET) Now edit $(SYSCONFDIR)/$(BIN).conf and run:\n"
 	@$(PRINTF) "    sudo systemctl daemon-reload\n"
-	@$(PRINTF) "    sudo systemctl enable $(BIN)\n"
+	@$(PRINTF) "    sudo systemctl enable $(BIN) && sudo systemctl enable --now $(BIN).socket\n"
 	@$(PRINTF) "    sudo udevadm control --reload\n"
 
 # the config file is left in place
@@ -135,7 +143,8 @@ uninstall:
 	@rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	@rm -rf $(DESTDIR)$(LIBEXECDIR)/$(BIN)
 	@rm -f $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
-	@rm -f $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
+	@rm -f $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(SYSTEMDDIR)/$(BIN)@.service \
+	       $(DESTDIR)$(SYSTEMDDIR)/$(BIN).socket $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
 	@rm -f $(DESTDIR)$(BASHCOMPDIR)/$(BIN) $(DESTDIR)$(ZSHCOMPDIR)/_$(BIN) \
 	       $(DESTDIR)$(FISHCOMPDIR)/$(BIN).fish
 

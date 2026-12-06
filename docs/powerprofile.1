@@ -148,9 +148,12 @@ Set the display refresh rate of each profile as it is applied; see
 .B request
 and
 .B release
-need root unless
+change the system. As root they run directly; as anyone else they go through
+the socket, see
+.BR SOCKET .
+With
 .B \-\-dry\-run
-is given.
+they run directly without root and change nothing.
 
 .SH OPTIONS
 Options may come before or after the command.
@@ -327,6 +330,42 @@ before anything is written. A value it does not accept, or an attribute the
 firmware does not have, is reported and skipped; the rest of the profile is
 still applied.
 
+.SH SOCKET
+.B powerprofile.socket
+lets the members of one group, set when building and
+.B wheel
+by default, change profiles without root. For each connection systemd starts
+.BR powerprofile@.service ,
+which runs
+.B powerprofile serve
+as root. It reads one line,
+.RB [ verbose ]
+.I command
+.RI [ name ],
+takes only
+.BR auto ,
+.BR set ,
+.BR reset ,
+.B request
+and
+.B release
+with a profile name, logs the user who asked to the journal, applies the
+profile with the root\-owned configuration, and sends back its messages and
+exit status. Options such as
+.B \-\-config
+are never sent. Enable it with:
+.PP
+.RS
+.nf
+sudo systemctl enable \-\-now powerprofile.socket
+.fi
+.RE
+.PP
+Being in the group lets a user apply any profile in the configuration,
+including its
+.B run
+commands, which run as root.
+
 .SH FILES
 .TP
 .I /etc/powerprofile.conf
@@ -365,6 +404,10 @@ The firmware RAPL limits captured this boot.
 .I $XDG_RUNTIME_DIR/powerprofile\-refresh
 .BR watch 's
 record of the refresh rate to put back.
+.TP
+.I /run/powerprofile.sock
+The socket of
+.BR powerprofile.socket .
 
 .SH EXAMPLES
 .PP
@@ -372,7 +415,7 @@ Apply the profile that fits, as the systemd unit and the udev rule do:
 .PP
 .RS
 .nf
-sudo powerprofile auto
+powerprofile auto
 .fi
 .RE
 .PP
@@ -380,8 +423,8 @@ Choose the gaming profile, then go back to automatic:
 .PP
 .RS
 .nf
-sudo powerprofile set gaming
-sudo powerprofile reset
+powerprofile set gaming
+powerprofile reset
 .fi
 .RE
 .PP

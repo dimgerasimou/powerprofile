@@ -36,6 +36,7 @@
 #include "ec.h"
 #include "gpu.h"
 #include "ini.h"
+#include "serve.h"
 #include "utils.h"
 #include "watch.h"
 
@@ -100,6 +101,7 @@ typedef enum {
 	REQUEST,
 	RELEASE,
 	WATCH,
+	SERVE,
 } Action;
 
 enum {
@@ -116,6 +118,7 @@ enum {
 
 typedef struct {
 	Action a;
+	const char *cmd;     /* as given */
 	const char *profile; /* set, request or release */
 	const char *config;  /* --config */
 	const char *output;  /* watch --output */
@@ -137,6 +140,7 @@ static const struct {
 	{ "request", REQUEST, 1 },
 	{ "release", RELEASE, 1 },
 	{ "watch",   WATCH,   0 },
+	{ "serve",   SERVE,   0 }, /* for the socket unit */
 };
 
 typedef struct {
@@ -255,6 +259,8 @@ static void        apply(const Profile *p, int first);
 static int         action_status(int porcelain);
 static int         action_list(void);
 static int         action_apply(const Options *o);
+static int         action_serve(void);
+static int         remote_needed(void);
 static void        usage(void);
 static void        options_parse(Options *o, int argc, char *argv[]);
 
@@ -1291,7 +1297,7 @@ action_apply(const Options *o)
 		die("no such profile \"%s\"", o->profile);
 
 	if (REQUIRE_ROOT && !dry && geteuid() != 0)
-		die("must run as root (use sudo)");
+		die("must run as root");
 
 	if (!dry) {
 		if (mkdir(STATEDIR, 0755) == 0)
@@ -1349,6 +1355,74 @@ action_apply(const Options *o)
 	return 0;
 }
 
+/* Without root, changes go through the socket. The test build has no root,
+ * so there it is asked for.
+ */
+static int
+remote_needed(void)
+{
+#if REQUIRE_ROOT
+	return geteuid() != 0;
+#else
+	return getenv("POWERPROFILE_TEST_REMOTE") != NULL;
+#endif
+}
+
+/* One request from the socket. It runs in a child, so that however the run
+ * ends, die() included, its status reaches the client.
+ */
+static int
+action_serve(void)
+{
+	char cmd[16], name[32];
+	Options o = { 0 };
+	pid_t pid;
+	size_t i;
+	int st, v, code;
+
+	if (REQUIRE_ROOT && geteuid() != 0)
+		die("serve must run as root");
+
+	serve_read(cmd, sizeof(cmd), name, sizeof(name), &v);
+
+	for (i = 0; i < sizeof(commands) / sizeof(*commands); i++)
+		if (strcmp(cmd, commands[i].name) == 0)
+			break;
+	if (i == sizeof(commands) / sizeof(*commands)
+	    || !(commands[i].a == AUTO || commands[i].a == PROFILE || commands[i].a == RESET
+	         || commands[i].a == REQUEST || commands[i].a == RELEASE))
+		serve_refuse("not a command the socket takes");
+	if (commands[i].arg != (name[0] != '\0'))
+		serve_refuse(commands[i].arg ? "needs a profile name" : "takes no profile name");
+
+	o.a = commands[i].a;
+	o.cmd = commands[i].name;
+	o.profile = name[0] ? name : NULL;
+	verbose = v;
+
+	fflush(NULL);
+	if ((pid = fork()) < 0) {
+		warn("fork:");
+		serve_status(1);
+		return 1;
+	}
+	if (pid == 0) {
+		dup2(STDOUT_FILENO, STDERR_FILENO); /* the client gets the messages */
+		load(CONF_PATH);
+		exit(action_apply(&o));
+	}
+
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR) {
+			st = 1 << 8;
+			break;
+		}
+	code = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+	serve_status(code);
+
+	return code;
+}
+
 static void
 usage(void)
 {
@@ -1380,7 +1454,8 @@ usage(void)
 	      "  --exec COMMAND  Run COMMAND RATE [OUTPUT] instead of using X11 or\n"
 	      "                  Wayland; RATE is \"max\" or Hz\n"
 	      "\n"
-	      "auto, set, reset, request and release need root unless --dry-run is given.\n");
+	      "auto, set, reset, request and release need root, or go through\n"
+	      SOCKET_PATH " when powerprofile.socket is enabled.\n");
 }
 
 static void
@@ -1390,6 +1465,7 @@ options_parse(Options *o, int argc, char *argv[])
 	size_t i;
 
 	o->a = STATUS;
+	o->cmd = "status";
 	o->profile = NULL;
 	o->config = NULL;
 	o->output = NULL;
@@ -1464,6 +1540,7 @@ options_parse(Options *o, int argc, char *argv[])
 			argerr("unknown command \"%s\"", cmd);
 
 		o->a = commands[i].a;
+		o->cmd = cmd;
 		if (commands[i].arg) {
 			if (optind >= argc)
 				argerr("%s needs a profile name", cmd);
@@ -1494,6 +1571,15 @@ main(int argc, char *argv[])
 
 	if (o.a == WATCH)
 		return watch(o.config ? o.config : CONF_PATH, o.output, o.exec, o.once, dry);
+
+	if (o.a == SERVE)
+		return action_serve();
+
+	if (o.a != LIST && !dry && remote_needed()) {
+		if (o.config)
+			die("--config needs root");
+		return remote(o.cmd, o.profile, verbose);
+	}
 
 	load(o.config ? o.config : CONF_PATH);
 

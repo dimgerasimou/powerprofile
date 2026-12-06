@@ -1,0 +1,15 @@
+[Unit]
+Description=Power profile requests from users
+Documentation=man:powerprofile(1)
+
+[Socket]
+ListenStream=/run/powerprofile.sock
+SocketUser=root
+SocketGroup=@SOCKETGROUP@
+SocketMode=0660
+# one powerprofile@.service per request
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

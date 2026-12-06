@@ -38,18 +38,21 @@ make
 sudo make install
 sudo systemctl daemon-reload
 sudo systemctl enable powerprofile
+sudo systemctl enable --now powerprofile.socket
 sudo udevadm control --reload
 ```
 
 `make install` never overwrites an existing `/etc/powerprofile.conf`, and
 `make uninstall` leaves it in place. `PREFIX=`, `LIBEXECDIR=` and `DESTDIR=`
-are honoured. `X11=0` builds without the X11 backend of `watch`, `X11=1`
+are honoured. `SOCKETGROUP=` names the group that may change profiles
+without root, `wheel` by default. `X11=0` builds without the X11 backend of `watch`, `X11=1`
 requires it; by default it is built when libX11 and libXrandr are found.
 `powerprofile --version` says which. Run `make clean` after changing it.
 
 Upgrading from 0.1: remove `powerprofile-x` and its man page and
-completions, replace the sudoers file, and change scripts and hooks to the
-commands below.
+completions, and change scripts and hooks to the commands below. Upgrading
+from 0.2: remove `/etc/sudoers.d/powerprofile`, enable the socket, and drop
+`sudo -n` from scripts and hooks.
 
 ### Dependencies
 
@@ -67,8 +70,9 @@ commands below.
 
 1. Edit `/etc/powerprofile.conf`: set `backlight` and adjust the profiles.
    It must be owned by root and not writable by others.
-2. Passwordless manual switching: `conf/powerprofile.sudoers`, instructions
-   inside. Add one line per profile you set or request.
+2. Switching without root: enable `powerprofile.socket` and be in its
+   group, `wheel` unless built otherwise. `powerprofile set gaming` then
+   works as you, for any profile in the config, and so do hooks.
 3. Put `powerprofile watch &` in your session's autostart. A compositor that
    applies its monitor rules again on hotplug or reload (Hyprland does)
    resets the rate: run `powerprofile watch --once` after those. A Wayland
@@ -97,8 +101,10 @@ powerprofile watch              # in your session: follow the refresh rates
 powerprofile watch --once       # set the current one and exit
 ```
 
-`auto`, `set`, `reset`, `request` and `release` need root unless `--dry-run`
-is given. See `powerprofile --help`, `man powerprofile` and
+`auto`, `set`, `reset`, `request` and `release` run directly as root; as
+anyone else they go through the socket, which only takes those five
+commands and profile names, and logs who asked. `--dry-run` runs locally
+without root. See `powerprofile --help`, `man powerprofile` and
 `man powerprofile.conf`.
 
 ## Config
@@ -194,7 +200,9 @@ Runs the attribute-table tests, then builds `powerprofile` against a
 synthetic sysfs tree with a fake msi-ec, NVML, `iw`, `nmcli` and `systemctl`,
 and walks it through battery, AC, choices, brightness, EC writes, Wi-Fi, GPU clock
 locks, dry runs, config errors and `watch` under ASan/UBSan, then the Wayland
-helper against a fake `wlr-randr`. Nothing touches the real machine. `make debug`
+helper against a fake `wlr-randr`. With `python3`, requests also go through a
+stand-in for the socket unit, malformed ones included. Nothing touches the
+real machine. `make debug`
 builds with the sanitizers and `-fanalyzer`.
 
 ## Notes
@@ -226,7 +234,7 @@ builds with the sanitizers and `-fanalyzer`.
 - The driver keeps a clock lock only while the GPU stays initialized. The
   systemd unit runs at boot, often before anything uses the dGPU, so the
   lock can be gone by the time the desktop is up; run `powerprofile auto`
-  from your compositor's autostart (the sudoers file allows it) to apply it
+  from your compositor's autostart to apply it
   then. A GPU that suspends and wakes again also comes back unlocked.
 - dGPU runtime PM (`NVreg_DynamicPowerManagement`), PCI runtime PM and audio
   power saving are static kernel/udev settings, not profile switching.
