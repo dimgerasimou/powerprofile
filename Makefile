@@ -43,6 +43,7 @@ PREFIX      ?= /usr/local
 MANPREFIX   ?= ${PREFIX}/share/man
 SYSCONFDIR  ?= /etc
 SYSTEMDDIR  ?= ${PREFIX}/lib/systemd/system
+USERUNITDIR ?= ${PREFIX}/lib/systemd/user
 UDEVDIR     ?= ${PREFIX}/lib/udev/rules.d
 BASHCOMPDIR ?= ${PREFIX}/share/bash-completion/completions
 ZSHCOMPDIR  ?= ${PREFIX}/share/zsh/site-functions
@@ -126,6 +127,11 @@ install: all
 		> $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
 	@chmod 644 $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(SYSTEMDDIR)/$(BIN)@.service \
 		$(DESTDIR)$(SYSTEMDDIR)/$(BIN).socket $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
+	@$(PRINTF) "$(COLOR_CYAN)Installing systemd user unit at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(USERUNITDIR)"
+	@install -d $(DESTDIR)$(USERUNITDIR)
+	@sed "s|@BINDIR@|$(PREFIX)/bin|g" < systemd/$(BIN)-watch.service \
+		> $(DESTDIR)$(USERUNITDIR)/$(BIN)-watch.service
+	@chmod 644 $(DESTDIR)$(USERUNITDIR)/$(BIN)-watch.service
 	@$(PRINTF) "$(COLOR_CYAN)Installing config at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(SYSCONFDIR)/$(BIN).conf"
 	@test -e $(DESTDIR)$(SYSCONFDIR)/$(BIN).conf \
 		|| install -Dm644 conf/$(BIN).conf $(DESTDIR)$(SYSCONFDIR)/$(BIN).conf
@@ -136,6 +142,9 @@ install: all
 	@$(PRINTF) "    sudo systemctl daemon-reload\n"
 	@$(PRINTF) "    sudo systemctl enable $(BIN) && sudo systemctl enable --now $(BIN).socket\n"
 	@$(PRINTF) "    sudo udevadm control --reload\n"
+	@$(PRINTF) "and, as yourself, in a graphical session:\n"
+	@$(PRINTF) "    systemctl --user daemon-reload\n"
+	@$(PRINTF) "    systemctl --user enable --now $(BIN)-watch\n"
 
 # the config file is left in place
 uninstall:
@@ -145,6 +154,7 @@ uninstall:
 	@rm -f $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1 $(DESTDIR)$(MANPREFIX)/man5/$(BIN).conf.5
 	@rm -f $(DESTDIR)$(SYSTEMDDIR)/$(BIN).service $(DESTDIR)$(SYSTEMDDIR)/$(BIN)@.service \
 	       $(DESTDIR)$(SYSTEMDDIR)/$(BIN).socket $(DESTDIR)$(UDEVDIR)/99-$(BIN).rules
+	@rm -f $(DESTDIR)$(USERUNITDIR)/$(BIN)-watch.service
 	@rm -f $(DESTDIR)$(BASHCOMPDIR)/$(BIN) $(DESTDIR)$(ZSHCOMPDIR)/_$(BIN) \
 	       $(DESTDIR)$(FISHCOMPDIR)/$(BIN).fish
 

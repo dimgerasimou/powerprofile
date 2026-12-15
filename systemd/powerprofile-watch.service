@@ -1,0 +1,13 @@
+[Unit]
+Description=Set the display refresh rate of each power profile
+Documentation=man:powerprofile(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=@BINDIR@/powerprofile watch
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

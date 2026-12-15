@@ -73,7 +73,10 @@ from 0.2: remove `/etc/sudoers.d/powerprofile`, enable the socket, and drop
 2. Switching without root: enable `powerprofile.socket` and be in its
    group, `wheel` unless built otherwise. `powerprofile set gaming` then
    works as you, for any profile in the config, and so do hooks.
-3. Put `powerprofile watch &` in your session's autostart. A compositor that
+3. Start `powerprofile watch` in your session: with systemd, run
+   `systemctl --user enable --now powerprofile-watch` (the unit follows
+   `graphical-session.target`, which your compositor or session manager must
+   start); otherwise put `powerprofile watch &` in its autostart. A compositor that
    applies its monitor rules again on hotplug or reload (Hyprland does)
    resets the rate: run `powerprofile watch --once` after those. A Wayland
    client that sets a mode for the panel, such as kanshi with a `mode` line
@@ -82,7 +85,7 @@ from 0.2: remove `/etc/sudoers.d/powerprofile`, enable the socket, and drop
    `..._ON_BAT`, `CPU_BOOST_ON_AC`, `CPU_BOOST_ON_BAT`,
    `CPU_SCALING_GOVERNOR_ON_*`) or remove it. Both would write EPP and turbo.
 
-The systemd unit applies the profile at boot and after resume; the udev rule
+The system unit applies the profile at boot and after resume; the udev rule
 does it when the AC adapter is plugged or unplugged.
 
 ## Usage

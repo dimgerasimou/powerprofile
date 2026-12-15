@@ -436,10 +436,12 @@ powerprofile \-\-dry\-run set saver
 .fi
 .RE
 .PP
-Follow the profiles in a session, from its autostart:
+Follow the profiles in a session, through the systemd user unit or from its
+autostart:
 .PP
 .RS
 .nf
+systemctl \-\-user enable \-\-now powerprofile\-watch
 powerprofile watch &
 .fi
 .RE
